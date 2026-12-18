@@ -1,0 +1,235 @@
+// Build from the repository root with go run ./tools/release.
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"flag"
+	"fmt"
+	"image/png"
+	"io/fs"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+)
+
+var documents = []string{"README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "SECURITY.md"}
+
+const localBuilder = "tools/extensions/main.go"
+
+var helpers = []string{"slicer/slicer_worker.py", "slicer/bambu_studio_slice.py"}
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func run(dir string, env []string, cmd string, args ...string) {
+	c := exec.Command(cmd, args...)
+	c.Dir = dir
+	c.Env = env
+	c.Stdout = os.Stdout
+	c.Stderr = os.Stderr
+	check(c.Run())
+}
+func read(p string) []byte {
+	info, err := os.Lstat(p)
+	check(err)
+	if !info.Mode().IsRegular() {
+		panic("invalid file: " + p)
+	}
+	b, err := os.ReadFile(p)
+	check(err)
+	return b
+}
+func write(p string, b []byte) {
+	check(os.MkdirAll(filepath.Dir(p), 0755))
+	check(os.WriteFile(p, b, 0644))
+}
+func walk(dir string, visit func(string)) {
+	check(filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("symlink: %s", p)
+		}
+		if d.IsDir() {
+			// tools/release is source, unlike generated release directories.
+			if p == dir {
+				return nil
+			}
+			switch d.Name() {
+			case "node_modules", "dist", "build", "coverage", "__pycache__", ".git", "data", "logs", "release":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() != ".DS_Store" {
+			visit(p)
+		}
+		return nil
+	}))
+}
+func archive(work, name string, files []string, base string) {
+	file := filepath.Join(work, name+".zip")
+	out, err := os.Create(file)
+	check(err)
+	defer out.Close()
+	z := zip.NewWriter(out)
+	for _, p := range files {
+		rel, err := filepath.Rel(base, p)
+		check(err)
+		if !filepath.IsLocal(rel) {
+			panic(rel)
+		}
+		info, err := os.Lstat(p)
+		check(err)
+		h, err := zip.FileInfoHeader(info)
+		check(err)
+		h.Name = filepath.ToSlash(filepath.Join(filepath.Base(base), rel))
+		h.Method = zip.Deflate
+		if base == "." {
+			h.Name = "bambu-deck/" + filepath.ToSlash(rel)
+		}
+		w, err := z.CreateHeader(h)
+		check(err)
+		_, err = w.Write(read(p))
+		check(err)
+	}
+	check(z.Close())
+	check(out.Close())
+	target := filepath.Join("release", name+".zip")
+	check(os.Rename(file, target))
+	sum := sha256.Sum256(read(target))
+	write(target+".sha256", []byte(fmt.Sprintf("%x  %s\n", sum, filepath.Base(target))))
+	log.Print(target)
+}
+func screenshotFiles() []string {
+	var files []string
+	for _, m := range regexp.MustCompile(`!\[[^\]]*\]\((docs/screenshots/[^)]+\.png)\)`).FindAllStringSubmatch(string(read("README.md")), -1) {
+		p := m[1]
+		if filepath.ToSlash(filepath.Clean(p)) != p || filepath.Dir(filepath.FromSlash(p)) != filepath.FromSlash("docs/screenshots") {
+			panic(p)
+		}
+		if _, err := png.Decode(bytes.NewReader(read(p))); err != nil {
+			panic(fmt.Errorf("README image %s: %w", p, err))
+		}
+		files = append(files, p)
+	}
+	if len(files) < 4 {
+		panic("README: expected Web, models, AI and H5 screenshots in Markdown")
+	}
+	return files
+}
+func source(work string) {
+	screenshotFiles()
+	files := append([]string{".gitignore", ".gitattributes", "AGENTS.md", "CONTRIBUTING.md", "go.mod", "go.sum", "static/favicon.png"}, documents...)
+	files = append(files, helpers...)
+	files = append(files, localBuilder, "tools/extensions/main_test.go")
+	allowed := regexp.MustCompile("[.](go|md|ts|mjs|js|json|html|css|scss|vue|png|svg|plist)$")
+	for _, dir := range []string{"cmd", "internal", "tools/release", "frontend", "frontend_h5", "docs"} {
+		walk(dir, func(p string) {
+			if allowed.MatchString(p) && !strings.HasPrefix(filepath.ToSlash(p), "cmd/bambu-deck/panel/") && !strings.HasPrefix(filepath.Base(p), ".") {
+				files = append(files, p)
+			}
+		})
+	}
+	private := regexp.MustCompile("(?i)-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|sk-[a-z0-9_-]{24,}|open[.]feishu[.]cn/open-apis/bot/v2/hook/[a-f0-9-]{32,}|/(Users|home)/[a-z0-9_.-]+/|[a-z]:\\\\Users\\\\[a-z0-9_.-]+\\\\|\\b(01P|030)[A-Z0-9]{12}\\b|(BambuClient|token|api[_-]?key|password|access_code)[\"']?\\s*[:=(]\\s*[\"'][a-z0-9_./+=-]{24,}")
+	for _, p := range files {
+		if private.Match(read(p)) {
+			panic("review private data: " + p)
+		}
+	}
+	archive(work, "bambu-deck-source", files, ".")
+}
+func build(work, target, arch string) {
+	name := "bambu-deck-" + target + "-" + arch
+	root := filepath.Join(work, name)
+	env := append(os.Environ(), "GOOS="+target, "GOARCH="+arch)
+	flags := "-s -w -X main.buildTime=" + time.Now().UTC().Format(time.RFC3339)
+	dest := filepath.Join(root, "bambu-deck.exe")
+	if target == "darwin" {
+		env = append(env, "CGO_ENABLED=1")
+		app := filepath.Join(root, "BambuDeckLauncher.app")
+		dest = filepath.Join(app, "Contents", "MacOS", "bambu-deck")
+		write(filepath.Join(app, "Contents", "Info.plist"), read("tools/release/Info.plist"))
+	} else {
+		env = append(env, "CGO_ENABLED=0")
+		flags += " -H=windowsgui"
+	}
+	run(".", env, "go", "build", "-tags=desktop,production", "-trimpath", "-buildvcs=false", "-ldflags="+flags, "-o", dest, "./cmd/bambu-deck")
+	if target == "darwin" {
+		run(".", nil, "codesign", "--force", "--sign", "-", filepath.Join(root, "BambuDeckLauncher.app"))
+	}
+	for _, p := range append(append([]string{"static/favicon.png", localBuilder, "docs/local-extensions.md"}, documents...), helpers...) {
+		write(filepath.Join(root, p), read(p))
+	}
+	assets := regexp.MustCompile("[.](js|css|html|svg|woff2?|ttf|png|jpg|webp|ico)$")
+	for _, dir := range []string{"static/element-ui", "static/h5"} {
+		walk(dir, func(p string) {
+			if assets.MatchString(p) || filepath.ToSlash(p) == "static/element-ui/.vite/manifest.json" {
+				write(filepath.Join(root, p), read(p))
+			}
+		})
+	}
+	for _, p := range []string{"static/element-ui/.vite/manifest.json", "static/h5/index.html"} {
+		if len(read(filepath.Join(root, p))) == 0 {
+			panic(p)
+		}
+	}
+	// Include the README's local references in the desktop archives.
+	for _, p := range []string{
+		"CONTRIBUTING.md", "docs/README.md", "docs/api-reference.md", "docs/releasing.md",
+		"docs/webhook.md",
+		"docs/mcp/README.md", "docs/mcp/state.md", "docs/mcp/tools.md", "docs/mcp/execution.md",
+	} {
+		write(filepath.Join(root, p), read(p))
+	}
+	for _, p := range screenshotFiles() {
+		write(filepath.Join(root, p), read(p))
+	}
+	write(filepath.Join(root, "DEPENDENCY_LICENSES.txt"), notices(env))
+	var files []string
+	walk(root, func(p string) { files = append(files, p) })
+	archive(work, name, files, root)
+}
+func main() {
+	ui := flag.Bool("ui-only", false, "build Web and H5 only")
+	src := flag.Bool("source-only", false, "create clean source archive only")
+	flag.Parse()
+	check(os.MkdirAll("release", 0755))
+	work, err := os.MkdirTemp("release", ".stage-")
+	check(err)
+	defer os.RemoveAll(work)
+	if *src {
+		source(work)
+		return
+	}
+	for _, v := range [][2]string{{"frontend", "build"}, {"frontend_h5", "build:h5"}} {
+		dir := v[0]
+		if _, err := os.Stat(filepath.Join(dir, "node_modules")); os.IsNotExist(err) {
+			run(dir, nil, "npm", "ci")
+		}
+		if dir == "frontend_h5" {
+			run(dir, nil, "npm", "run", "typecheck")
+		}
+		run(dir, nil, "npm", "run", v[1])
+	}
+	if *ui {
+		return
+	}
+	run("frontend", nil, "npm", "run", "build:launcher")
+	write("cmd/bambu-deck/panel/favicon.png", read("static/favicon.png"))
+	source(work)
+	if runtime.GOOS == "darwin" {
+		build(work, "darwin", runtime.GOARCH)
+	}
+	build(work, "windows", "amd64")
+}

@@ -1,0 +1,28 @@
+{
+  "name": "bambu-deck-element-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build:launcher": "vite build --config launcher.vite.mjs",
+    "test:toolpath": "node --experimental-strip-types --test scripts/test-toolpath.mjs",
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5174"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
+    "@types/three": "^0.185.1",
+    "element-plus": "^2.14.3",
+    "fflate": "^0.8.3",
+    "gcode-parser": "^2.2.0",
+    "three": "^0.185.1",
+    "vue": "^3.5.39"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.4",
+    "typescript": "~5.8.3",
+    "vite": "^5.4.21",
+    "vue-tsc": "^2.2.12"
+  }
+}

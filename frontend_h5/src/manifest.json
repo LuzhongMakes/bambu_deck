@@ -1,0 +1,44 @@
+{
+  "name": "Bambu Deck",
+  "appid": "__UNI__BAMBUDECK",
+  "description": "拓竹 P1S 打印机群控移动端",
+  "versionName": "0.1.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "h5": {
+    "title": "Bambu Deck",
+    "router": {
+      "mode": "hash",
+      "base": "/h5/"
+    },
+    "devServer": {
+      "proxy": {
+        "/api": {
+          "target": "http://127.0.0.1:8020",
+          "changeOrigin": true
+        }
+      }
+    }
+  },
+  "mp-weixin": {
+    "appid": "",
+    "setting": {
+      "urlCheck": false,
+      "es6": true,
+      "postcss": true,
+      "minified": true
+    },
+    "usingComponents": true
+  },
+  "app-plus": {
+    "usingComponents": true,
+    "nvueStyleCompiler": "uni-app",
+    "compilerVersion": 3,
+    "splashscreen": {
+      "alwaysShowBeforeRender": true,
+      "waiting": true,
+      "autoclose": true,
+      "delay": 0
+    }
+  }
+}
