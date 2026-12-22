@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"bambu-deck-go/internal/cloudprint"
 	"bambu-deck-go/internal/printers"
@@ -20,7 +21,8 @@ import (
 const externalSpoolMappingID = "__external_spool__"
 
 type batchPrintRequest struct {
-	Plate    *int `json:"plate"`
+	Interval json.RawMessage `json:"start_interval_seconds"`
+	Plate    *int            `json:"plate"`
 	Printers []struct {
 		Serial     string `json:"serial"`
 		AMSMapping []any  `json:"ams_mapping"`
@@ -37,6 +39,7 @@ type batchPrintOptions struct {
 }
 
 type batchPrintExecution struct {
+	interval    time.Duration
 	raw         []byte
 	version     map[string]any
 	model       map[string]any
@@ -53,6 +56,11 @@ func (s *Server) handleBatchModelVersionPrint(w http.ResponseWriter, r *http.Req
 		s.writeJSON(w, status, map[string]any{"ok": false, "runtime": "go", "detail": err.Error()})
 		return
 	}
+	if !s.batch.acquire() {
+		s.writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "detail": "已有批次正在下发，请等该批次结束后再试"})
+		return
+	}
+	defer s.batch.release()
 	if !stream {
 		result, runErr := s.runBatchPrint(r.Context(), execution, func(map[string]any) error { return nil })
 		if runErr != nil {
@@ -85,6 +93,10 @@ func (s *Server) prepareBatchPrintExecution(r *http.Request, versionID int64) (b
 	var request batchPrintRequest
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		return batchPrintExecution{}, http.StatusBadRequest, fmt.Errorf("请求格式错误")
+	}
+	var seconds int
+	if request.Interval != nil && (string(request.Interval) == "null" || json.Unmarshal(request.Interval, &seconds) != nil || seconds < 0 || seconds > maxBatchInterval) {
+		return batchPrintExecution{}, http.StatusBadRequest, fmt.Errorf("错峰间隔须为 0 至 %d 的整数秒，0 表示不等待", maxBatchInterval)
 	}
 	if len(request.Printers) == 0 {
 		return batchPrintExecution{}, http.StatusBadRequest, fmt.Errorf("请选择至少一台打印机")
@@ -135,11 +147,16 @@ func (s *Server) prepareBatchPrintExecution(r *http.Request, versionID int64) (b
 		return batchPrintExecution{}, 409, err
 	}
 	items := make([]map[string]any, 0, len(request.Printers))
+	seen := make(map[string]bool)
 	for _, raw := range request.Printers {
 		serial := strings.ToUpper(strings.TrimSpace(raw.Serial))
 		if serial == "" {
 			continue
 		}
+		if seen[serial] {
+			return batchPrintExecution{}, http.StatusBadRequest, errors.New("同一批次不能重复选择打印机")
+		}
+		seen[serial] = true
 		printer, printerErr := s.store.PrinterForCommand(serial)
 		if errors.Is(printerErr, sql.ErrNoRows) {
 			return batchPrintExecution{}, http.StatusNotFound, fmt.Errorf("打印机不存在: %s", serial)
@@ -154,9 +171,12 @@ func (s *Server) prepareBatchPrintExecution(r *http.Request, versionID int64) (b
 	if len(items) == 0 {
 		return batchPrintExecution{}, http.StatusBadRequest, fmt.Errorf("请选择至少一台有效打印机")
 	}
+	if len(items) == 1 {
+		seconds = 0
+	}
 	options := normalizeBatchPrintOptions(request.Options)
 	requestData := map[string]any{
-		"version_id": versionID, "plate": version["plate_index"],
+		"version_id": versionID, "plate": version["plate_index"], "start_interval_seconds": seconds,
 		"model_id": modelID,
 		"options": map[string]any{
 			"bed_leveling": options.BedLeveling, "flow_cali": options.FlowCali,
@@ -164,7 +184,7 @@ func (s *Server) prepareBatchPrintExecution(r *http.Request, versionID int64) (b
 		},
 		"transport": transport,
 	}
-	return batchPrintExecution{raw: raw, version: version, model: model, items: items, options: options, requestData: requestData, filePath: filePath, transport: transport}, http.StatusOK, nil
+	return batchPrintExecution{interval: time.Duration(seconds) * time.Second, raw: raw, version: version, model: model, items: items, options: options, requestData: requestData, filePath: filePath, transport: transport}, http.StatusOK, nil
 }
 
 func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecution, emit func(map[string]any) error) (map[string]any, error) {
@@ -182,8 +202,18 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 	if err != nil {
 		return nil, err
 	}
+	jobID := mustNumericID(job["id"])
+	stop := s.batch.bind(jobID)
+	// Even a dropped progress stream must leave a terminal history record.
+	finished := false
+	defer func() {
+		if !finished {
+			_ = s.store.InterruptModelPrintJob(jobID)
+		}
+	}()
 	jobEvent := map[string]any{
-		"event": "job_created", "job": batchJobPublic(job),
+		"start_interval_seconds": int(execution.interval / time.Second),
+		"event":                  "job_created", "job": batchJobPublic(job),
 		"model":   map[string]any{"id": execution.model["id"], "name": execution.model["name"]},
 		"version": map[string]any{"id": execution.version["id"], "original_filename": execution.version["original_filename"]},
 		"total":   len(jobItems),
@@ -213,12 +243,27 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 	}
 	createdItems, _ := job["items"].([]map[string]any)
 	results := make([]map[string]any, 0, len(createdItems))
+	var due time.Time
+	cancelled := 0
 	for index, item := range createdItems {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		serial := strings.ToUpper(stringValue(item["serial"]))
 		printerName := stringValue(item["printer_name"])
+		proceed, waitErr := waitBatchTurn(ctx, stop, due, func(remaining int) error {
+			return emit(map[string]any{"event": "printer_wait", "index": index + 1, "total": len(createdItems), "serial": serial, "printer_name": printerName, "remaining_seconds": remaining})
+		})
+		if waitErr != nil {
+			return nil, waitErr
+		}
+		if !proceed {
+			cancelled = len(createdItems) - index
+			if err := s.store.CancelPendingModelPrintItems(jobID); err != nil {
+				return nil, err
+			}
+			for _, rest := range createdItems[index:] {
+				results = append(results, map[string]any{"serial": rest["serial"], "printer_name": rest["printer_name"], "ok": false, "cancelled": true, "error": "已取消，未下发"})
+			}
+			break
+		}
 		startEvent := map[string]any{"event": "printer_start", "index": index + 1, "total": len(createdItems), "serial": serial, "printer_name": printerName}
 		if err := emit(startEvent); err != nil {
 			return nil, err
@@ -237,7 +282,9 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 		}
 		if validationErr != nil {
 			itemResult := map[string]any{"serial": serial, "printer_name": printerName, "ok": false, "error": validationErr.Error()}
-			_ = s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), "failed", map[string]any{"error": validationErr.Error()}, validationErr.Error(), "", "")
+			if err := s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), "failed", map[string]any{"error": validationErr.Error()}, validationErr.Error(), "", ""); err != nil {
+				return nil, fmt.Errorf("下发记录保存失败，请核对设备状态：%w", err)
+			}
 			results = append(results, itemResult)
 			if err := emit(map[string]any{"event": "printer_done", "index": index + 1, "total": len(createdItems), "result": itemResult}); err != nil {
 				return nil, err
@@ -252,10 +299,17 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 			if err := emit(map[string]any{"event": "printer_dispatch", "index": index + 1, "total": len(createdItems), "serial": serial, "printer_name": printer.Name, "print_file": execution.version["original_filename"], "transport": "cloud"}); err != nil {
 				return nil, err
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			cloudResult, cloudErr := s.executeCloudPrint(ctx, printer, printerView, execution.filePath, cloudPlate, displayName, mapping, useAMS, printerOptions)
+			// The bridge may have sent a start even when its receipt timed out.
+			due = time.Now().Add(execution.interval)
 			if cloudErr != nil {
 				itemResult := batchFailureResult(printer, cloudErr)
-				_ = s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), "failed", map[string]any{"error": cloudErr.Error()}, cloudErr.Error(), "", "")
+				if err := s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), "failed", map[string]any{"error": cloudErr.Error()}, cloudErr.Error(), "", ""); err != nil {
+					return nil, fmt.Errorf("下发记录保存失败，请核对设备状态：%w", err)
+				}
 				results = append(results, itemResult)
 				if err := emit(map[string]any{"event": "printer_done", "index": index + 1, "total": len(createdItems), "result": itemResult}); err != nil {
 					return nil, err
@@ -274,7 +328,9 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 			if ok && strings.TrimSpace(stringValue(requirements["bed_type"])) != "" {
 				_ = s.store.UpdatePrinterBedType(serial, printers.ProjectBedType(stringValue(requirements["bed_type"])))
 			}
-			_ = s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), status, cloudResult, errorText, "cloud:"+stringValue(cloudResult["task_id"]), displayName)
+			if err := s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), status, cloudResult, errorText, "cloud:"+stringValue(cloudResult["task_id"]), displayName); err != nil {
+				return nil, fmt.Errorf("下发记录保存失败，请核对设备状态：%w", err)
+			}
 			itemResult := map[string]any{"serial": serial, "printer_name": printer.Name, "ok": ok, "transport": "cloud", "result": cloudResult, "error": errorText}
 			results = append(results, itemResult)
 			if err := emit(map[string]any{"event": "printer_done", "index": index + 1, "total": len(createdItems), "result": itemResult}); err != nil {
@@ -285,7 +341,9 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 		mirrorName, uploadErr := s.printerTransport.UploadProject(ctx, printer, stringValue(execution.version["stored_filename"]), rawBytes)
 		if uploadErr != nil {
 			itemResult := batchFailureResult(printer, uploadErr)
-			_ = s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), "failed", map[string]any{"error": uploadErr.Error()}, uploadErr.Error(), "", "")
+			if err := s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), "failed", map[string]any{"error": uploadErr.Error()}, uploadErr.Error(), "", ""); err != nil {
+				return nil, fmt.Errorf("下发记录保存失败，请核对设备状态：%w", err)
+			}
 			results = append(results, itemResult)
 			if err := emit(map[string]any{"event": "printer_done", "index": index + 1, "total": len(createdItems), "result": itemResult}); err != nil {
 				return nil, err
@@ -301,7 +359,11 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 			VibrationCali: printerOptions.VibrationCali, Timelapse: printerOptions.Timelapse,
 			UseAMS: len(mapping) > 0, AMSMapping: mapping,
 		})
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		commandResult := s.printerTransport.PublishProject(ctx, printer, payload)
+		due = time.Now().Add(execution.interval)
 		ok := commandResult.OK && !commandResult.Rejected()
 		if ok && strings.TrimSpace(stringValue(requirements["bed_type"])) != "" {
 			_ = s.store.UpdatePrinterBedType(serial, printers.ProjectBedType(stringValue(requirements["bed_type"])))
@@ -316,7 +378,9 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 			}
 		}
 		storeResult := map[string]any{"payload": payload, "result": commandResult}
-		_ = s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), status, storeResult, errorText, mirrorName, displayName)
+		if err := s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), status, storeResult, errorText, mirrorName, displayName); err != nil {
+			return nil, fmt.Errorf("下发记录保存失败，请核对设备状态：%w", err)
+		}
 		results = append(results, itemResult)
 		if err := emit(map[string]any{"event": "printer_done", "index": index + 1, "total": len(createdItems), "result": itemResult}); err != nil {
 			return nil, err
@@ -328,9 +392,12 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 			successCount++
 		}
 	}
-	failedCount := len(results) - successCount
+	finished = true
+	failedCount := len(results) - successCount - cancelled
 	status := "completed"
-	if failedCount > 0 && successCount > 0 {
+	if cancelled > 0 {
+		status = "cancelled"
+	} else if failedCount > 0 && successCount > 0 {
 		status = "partial_failed"
 	} else if successCount == 0 {
 		status = "failed"
@@ -338,7 +405,7 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 	result := map[string]any{
 		"ok": successCount > 0, "status": status, "job": batchJobPublic(job),
 		"version": map[string]any{"id": execution.version["id"], "model_id": execution.version["model_id"], "version_no": execution.version["version_no"], "original_filename": execution.version["original_filename"]},
-		"results": results, "success_count": successCount, "failed_count": failedCount,
+		"results": results, "success_count": successCount, "failed_count": failedCount, "cancelled_count": cancelled,
 	}
 	if err := emit(map[string]any{"event": "complete", "result": result}); err != nil {
 		return nil, err

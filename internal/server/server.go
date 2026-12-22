@@ -36,6 +36,7 @@ import (
 )
 
 type Server struct {
+	batch                  batchLane
 	mcpMu                  sync.Mutex
 	cfg                    Config
 	mux                    *http.ServeMux
@@ -216,6 +217,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/model-collections", s.requireAuth(s.handleModelCollections))
 	s.mux.HandleFunc("/api/model-collections/", s.requireAuth(s.handleModelCollectionDetail))
 	s.mux.HandleFunc("/api/models/", s.requireAuth(s.handleModelDetail))
+	s.mux.HandleFunc("POST /api/model-print-jobs/{id}/stop-pending", s.requireAuth(s.handleStopBatch))
 	s.mux.HandleFunc("/api/model-versions/", s.requireAuth(s.handleModelVersion))
 	s.mux.HandleFunc("/api/slicer/settings", s.requireAuth(s.handleSlicerSettings))
 	s.mux.HandleFunc("/api/slicer/bambu-studio/detect", s.requireAuth(s.handleSlicerDetect))
@@ -1531,6 +1533,7 @@ func (s *Server) handlePrepareModelVersionPrint(w http.ResponseWriter, r *http.R
 	sortPreparePrinters(items)
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "runtime": "go", "transport": transport, "model": model, "version": version, "printers": items,
+		"max_start_interval_seconds": maxBatchInterval,
 	})
 }
 

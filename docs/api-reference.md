@@ -218,18 +218,24 @@ __external_spool__
 
 | Method | Path | 请求/参数 | 说明 |
 |---|---|---|---|
-| POST | `/api/model-versions/{version_id}/batch-print` | JSON `plate?,transport,printers,options?` | 同步发起本地或云批量打印，完成后一次性返回结果 |
-| POST | `/api/model-versions/{version_id}/batch-print-stream` | JSON `plate?,transport,printers,options?` | NDJSON 流式返回每一步进度，前端主要使用这个 |
+| POST | `/api/model-versions/{version_id}/batch-print` | JSON `plate?,transport,printers,options?,start_interval_seconds?` | 同步发起本地或云批量打印，完成后一次性返回结果 |
+| POST | `/api/model-versions/{version_id}/batch-print-stream` | JSON `plate?,transport,printers,options?,start_interval_seconds?` | NDJSON 流式返回每一步进度，桌面和 H5 使用此接口 |
+| POST | `/api/model-print-jobs/{id}/stop-pending` | 无请求体 | 停止该批次后续下发；不发送打印机停止指令 |
 
 请求体：
 
 ```json
 {
   "transport": "cloud",
+  "start_interval_seconds": 60,
   "printers": [
     {
       "serial": "EXAMPLE00000001",
       "ams_mapping": ["3"]
+    },
+    {
+      "serial": "EXAMPLE00000002",
+      "ams_mapping": ["1"]
     }
   ],
   "options": {
@@ -243,7 +249,9 @@ __external_spool__
 
 说明：
 
-- `printers` 至少一台。
+- `printers` 至少一台，序列号不可重复，按数组顺序处理。单个服务实例同一时间只允许一个模型库下发批次，冲突返回 HTTP 409。
+- `prepare-print` 返回 `max_start_interval_seconds`（当前为 1800）。旧服务若缺少此字段，客户端不应在需要错峰时继续提交。`start_interval_seconds` 必须是 0–1800 的整数，省略或 0 表示不额外等待；单台按 0 处理。桌面和 H5 在多选时默认提交 60。
+- 首台立即处理。局域网发送指令或云打印调用返回后，即使回执报错，也等待设定的间隔再处理下一台；仅校验失败或本地上传失败不新增等待。等待后重新读取设备信息并校验。计时不代表实际开印时间，不涉及其他来源的打印指令或电流监测。
 - `transport` 取值为 `local` 或 `cloud`；缺省为兼容旧调用的 `local`，不会自动回退。
 - `ams_mapping` 数组顺序对应模型中的耗材槽顺序。
 - AMS 使用全局通道编号：第一套 AMS 为 `0-3`，第二套为 `4-7`；第一套 AMS 第四槽应传 `3`。
@@ -284,12 +292,23 @@ curl -N -b cookies.txt \
 ```text
 job_created
 file_ready
+printer_wait     # 仅在需要等待下一台时，每秒一次
 printer_start
 printer_upload
 printer_dispatch
 printer_done
 complete
 ```
+
+`job_created` 返回 `job.id`、`total` 和实际 `start_interval_seconds`。每台重复 `printer_start` 至 `printer_done`，校验失败会跳过上传和发送。等待期间示例：
+
+```json
+{"event":"printer_wait","index":2,"total":2,"serial":"EXAMPLE00000002","printer_name":"演示机 2","remaining_seconds":42}
+```
+
+向 `stop-pending` 提交当前 `job.id`，正在处理的设备继续，不再开始处理后续设备。批次不存在或已结束返回 HTTP 409。以 `complete.result` 为准：有取消时 `status` 为 `cancelled`，`cancelled_count` 不计入 `failed_count`；对应 `results` 条目含 `cancelled:true`，不单独发送 `printer_done`。`success_count` 只代表下发成功，不保证已经开始打印。
+
+两个接口都需要保持连接，长批次建议使用流式接口并关闭代理缓冲。服务器检测到连接中断后不再处理后续设备，未确认的记录标为 `interrupted`。未收到 `complete` 时请先核对设备状态，不要自动重试。
 
 ### 上传切片文件云打印
 
