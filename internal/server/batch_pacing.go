@@ -13,15 +13,20 @@ const maxBatchInterval = 1800
 // Own one dispatch lane for this service. A second tab (including a legacy
 // immediate client) must not interleave starts with an active batch.
 type batchLane struct {
-	mu    sync.Mutex
-	jobID int64
-	stop  chan struct{}
+	mu       sync.Mutex
+	jobID    int64
+	stop     chan struct{}
+	queue    []*queuedBatch
+	cooldown time.Time
+	closed   bool
+	cancel   context.CancelFunc
+	drained  chan struct{}
 }
 
 func (b *batchLane) acquire() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.stop != nil {
+	if b.closed || b.stop != nil {
 		return false
 	}
 	b.stop = make(chan struct{})
@@ -57,6 +62,17 @@ func (b *batchLane) stopPending(id int64) bool {
 
 func (s *Server) handleStopBatch(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err == nil {
+		removed, removeErr := s.removeWaiting(id)
+		if removeErr != nil {
+			s.writeJSON(w, 500, map[string]any{"ok": false, "detail": "取消记录保存失败"})
+			return
+		}
+		if removed {
+			s.writeJSON(w, 200, map[string]any{"ok": true})
+			return
+		}
+	}
 	if err != nil || !s.batch.stopPending(id) {
 		s.writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "detail": "该批次已结束或不存在"})
 		return

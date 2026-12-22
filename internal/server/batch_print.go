@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -21,10 +22,12 @@ import (
 const externalSpoolMappingID = "__external_spool__"
 
 type batchPrintRequest struct {
+	Grouped  bool            `json:"grouped"`
 	Interval json.RawMessage `json:"start_interval_seconds"`
 	Plate    *int            `json:"plate"`
 	Printers []struct {
 		Serial     string `json:"serial"`
+		Group      string `json:"machine_group"`
 		AMSMapping []any  `json:"ams_mapping"`
 	} `json:"printers"`
 	Transport string         `json:"transport"`
@@ -40,6 +43,12 @@ type batchPrintOptions struct {
 
 type batchPrintExecution struct {
 	interval    time.Duration
+	grouped     bool
+	groups      []string
+	background  bool
+	owner       int64
+	floor       time.Time
+	job         map[string]any
 	raw         []byte
 	version     map[string]any
 	model       map[string]any
@@ -148,6 +157,9 @@ func (s *Server) prepareBatchPrintExecution(r *http.Request, versionID int64) (b
 	}
 	items := make([]map[string]any, 0, len(request.Printers))
 	seen := make(map[string]bool)
+	groups := make(map[string]string)
+	ranks := make(map[string]int)
+	counts := make(map[string]int)
 	for _, raw := range request.Printers {
 		serial := strings.ToUpper(strings.TrimSpace(raw.Serial))
 		if serial == "" {
@@ -164,6 +176,13 @@ func (s *Server) prepareBatchPrintExecution(r *http.Request, versionID int64) (b
 		if printerErr != nil {
 			return batchPrintExecution{}, http.StatusInternalServerError, printerErr
 		}
+		group := strings.TrimSpace(printer.MachineGroup)
+		if request.Grouped && (group == "" || group == "未分组" || group != strings.TrimSpace(raw.Group)) {
+			return batchPrintExecution{}, 409, errors.New("设备未分组或分组已变化，请刷新后重新确认供电回路")
+		}
+		groups[printer.Serial] = group
+		ranks[printer.Serial] = counts[group]
+		counts[group]++
 		items = append(items, map[string]any{
 			"serial": printer.Serial, "printer_name": printer.Name, "ams_mapping": normalizeBatchMapping(raw.AMSMapping),
 		})
@@ -174,8 +193,22 @@ func (s *Server) prepareBatchPrintExecution(r *http.Request, versionID int64) (b
 	if len(items) == 1 {
 		seconds = 0
 	}
+	if request.Grouped {
+		if seconds == 0 || len(counts) < 2 {
+			return batchPrintExecution{}, 400, errors.New("分组错峰需要正数间隔和至少两个设备分组")
+		}
+		// First printer from each group, then second, etc.; preserve input order within a round.
+		sort.SliceStable(items, func(i, j int) bool {
+			return ranks[stringValue(items[i]["serial"])] < ranks[stringValue(items[j]["serial"])]
+		})
+	}
+	orderedGroups := make([]string, len(items))
+	for i, item := range items {
+		orderedGroups[i] = groups[stringValue(item["serial"])]
+	}
 	options := normalizeBatchPrintOptions(request.Options)
 	requestData := map[string]any{
+		"grouped": request.Grouped, "groups": orderedGroups,
 		"version_id": versionID, "plate": version["plate_index"], "start_interval_seconds": seconds,
 		"model_id": modelID,
 		"options": map[string]any{
@@ -184,10 +217,10 @@ func (s *Server) prepareBatchPrintExecution(r *http.Request, versionID int64) (b
 		},
 		"transport": transport,
 	}
-	return batchPrintExecution{interval: time.Duration(seconds) * time.Second, raw: raw, version: version, model: model, items: items, options: options, requestData: requestData, filePath: filePath, transport: transport}, http.StatusOK, nil
+	return batchPrintExecution{groups: orderedGroups, grouped: request.Grouped, interval: time.Duration(seconds) * time.Second, raw: raw, version: version, model: model, items: items, options: options, requestData: requestData, filePath: filePath, transport: transport}, http.StatusOK, nil
 }
 
-func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecution, emit func(map[string]any) error) (map[string]any, error) {
+func (s *Server) createBatchJob(execution batchPrintExecution) (map[string]any, error) {
 	displayName := firstNonEmptyString(execution.model["name"], execution.version["original_filename"])
 	jobItems := make([]map[string]any, 0, len(execution.items))
 	for _, item := range execution.items {
@@ -198,16 +231,42 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 		copyItem["display_name"] = displayName
 		jobItems = append(jobItems, copyItem)
 	}
-	job, err := s.store.CreateModelPrintJob(mustNumericID(execution.version["id"]), jobItems, execution.requestData)
-	if err != nil {
-		return nil, err
+	return s.store.CreateModelPrintJob(mustNumericID(execution.version["id"]), jobItems, execution.requestData)
+}
+
+// An upload may take long enough for a device to be reassigned. Check the
+// confirmed circuit and account again immediately before issuing a start.
+func (s *Server) checkDispatchTarget(ctx context.Context, plan batchPrintExecution, serial, group string) error {
+	if plan.grouped {
+		current, err := s.store.PrinterForCommand(serial)
+		if err != nil || strings.TrimSpace(current.MachineGroup) != group {
+			return errors.New("无法确认设备分组，请重新核对供电回路")
+		}
+	}
+	if plan.background {
+		if err := s.store.CheckBatchTarget(plan.owner, serial); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecution, emit func(map[string]any) error) (map[string]any, error) {
+	displayName := firstNonEmptyString(execution.model["name"], execution.version["original_filename"])
+	job := execution.job
+	if job == nil {
+		var err error
+		job, err = s.createBatchJob(execution)
+		if err != nil {
+			return nil, err
+		}
 	}
 	jobID := mustNumericID(job["id"])
 	stop := s.batch.bind(jobID)
 	// Even a dropped progress stream must leave a terminal history record.
 	finished := false
 	defer func() {
-		if !finished {
+		if !finished && !execution.background {
 			_ = s.store.InterruptModelPrintJob(jobID)
 		}
 	}()
@@ -216,7 +275,7 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 		"event":                  "job_created", "job": batchJobPublic(job),
 		"model":   map[string]any{"id": execution.model["id"], "name": execution.model["name"]},
 		"version": map[string]any{"id": execution.version["id"], "original_filename": execution.version["original_filename"]},
-		"total":   len(jobItems),
+		"total":   len(execution.items), "grouped": execution.grouped,
 	}
 	if err := emit(jobEvent); err != nil {
 		return nil, err
@@ -243,11 +302,26 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 	}
 	createdItems, _ := job["items"].([]map[string]any)
 	results := make([]map[string]any, 0, len(createdItems))
-	var due time.Time
+	deadlines := make(map[string]time.Time)
+	var group string
+	afterCommand := func() {
+		due := time.Now().Add(execution.interval)
+		deadlines[group] = due
+		if execution.background {
+			s.batch.recordCooldown(due)
+		}
+	}
 	cancelled := 0
 	for index, item := range createdItems {
 		serial := strings.ToUpper(stringValue(item["serial"]))
 		printerName := stringValue(item["printer_name"])
+		if execution.grouped {
+			group = execution.groups[index]
+		}
+		due := deadlines[group]
+		if execution.floor.After(due) {
+			due = execution.floor
+		}
 		proceed, waitErr := waitBatchTurn(ctx, stop, due, func(remaining int) error {
 			return emit(map[string]any{"event": "printer_wait", "index": index + 1, "total": len(createdItems), "serial": serial, "printer_name": printerName, "remaining_seconds": remaining})
 		})
@@ -264,6 +338,11 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 			}
 			break
 		}
+		if execution.background {
+			if err := s.store.CheckBatchTarget(execution.owner, serial); err != nil {
+				return nil, err
+			}
+		}
 		startEvent := map[string]any{"event": "printer_start", "index": index + 1, "total": len(createdItems), "serial": serial, "printer_name": printerName}
 		if err := emit(startEvent); err != nil {
 			return nil, err
@@ -276,6 +355,9 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 			mapping, validationErr = validateCloudPrinter(printer, printerView, requirements, listOrEmpty(item["ams_mapping"]), useAMS)
 		} else {
 			mapping, validationErr = validateBatchPrinter(printer, printerView, requirements, listOrEmpty(item["ams_mapping"]))
+		}
+		if execution.grouped && strings.TrimSpace(stringValue(printerView["machine_group"])) != group {
+			return nil, errors.New("无法确认设备分组，请重新核对供电回路")
 		}
 		if loadErr != nil {
 			validationErr = loadErr
@@ -299,13 +381,18 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 			if err := emit(map[string]any{"event": "printer_dispatch", "index": index + 1, "total": len(createdItems), "serial": serial, "printer_name": printer.Name, "print_file": execution.version["original_filename"], "transport": "cloud"}); err != nil {
 				return nil, err
 			}
-			if err := ctx.Err(); err != nil {
+			if err := s.checkDispatchTarget(ctx, execution, serial, group); err != nil {
 				return nil, err
 			}
 			cloudResult, cloudErr := s.executeCloudPrint(ctx, printer, printerView, execution.filePath, cloudPlate, displayName, mapping, useAMS, printerOptions)
 			// The bridge may have sent a start even when its receipt timed out.
-			due = time.Now().Add(execution.interval)
+			afterCommand()
 			if cloudErr != nil {
+				// The background queue is polled across clients. Never surface raw
+				// bridge or transport diagnostics there (they may include connection data).
+				if execution.background {
+					cloudErr = errors.New("云下发未确认，请核对设备状态")
+				}
 				itemResult := batchFailureResult(printer, cloudErr)
 				if err := s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), "failed", map[string]any{"error": cloudErr.Error()}, cloudErr.Error(), "", ""); err != nil {
 					return nil, fmt.Errorf("下发记录保存失败，请核对设备状态：%w", err)
@@ -328,6 +415,9 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 			if ok && strings.TrimSpace(stringValue(requirements["bed_type"])) != "" {
 				_ = s.store.UpdatePrinterBedType(serial, printers.ProjectBedType(stringValue(requirements["bed_type"])))
 			}
+			if execution.background && errorText != "" {
+				errorText = "云下发未确认，请核对设备状态"
+			}
 			if err := s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), status, cloudResult, errorText, "cloud:"+stringValue(cloudResult["task_id"]), displayName); err != nil {
 				return nil, fmt.Errorf("下发记录保存失败，请核对设备状态：%w", err)
 			}
@@ -340,6 +430,9 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 		}
 		mirrorName, uploadErr := s.printerTransport.UploadProject(ctx, printer, stringValue(execution.version["stored_filename"]), rawBytes)
 		if uploadErr != nil {
+			if execution.background {
+				uploadErr = errors.New("文件上传失败，请检查设备连接和存储空间")
+			}
 			itemResult := batchFailureResult(printer, uploadErr)
 			if err := s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), "failed", map[string]any{"error": uploadErr.Error()}, uploadErr.Error(), "", ""); err != nil {
 				return nil, fmt.Errorf("下发记录保存失败，请核对设备状态：%w", err)
@@ -359,11 +452,11 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 			VibrationCali: printerOptions.VibrationCali, Timelapse: printerOptions.Timelapse,
 			UseAMS: len(mapping) > 0, AMSMapping: mapping,
 		})
-		if err := ctx.Err(); err != nil {
+		if err := s.checkDispatchTarget(ctx, execution, serial, group); err != nil {
 			return nil, err
 		}
 		commandResult := s.printerTransport.PublishProject(ctx, printer, payload)
-		due = time.Now().Add(execution.interval)
+		afterCommand()
 		ok := commandResult.OK && !commandResult.Rejected()
 		if ok && strings.TrimSpace(stringValue(requirements["bed_type"])) != "" {
 			_ = s.store.UpdatePrinterBedType(serial, printers.ProjectBedType(stringValue(requirements["bed_type"])))
@@ -376,6 +469,9 @@ func (s *Server) runBatchPrint(ctx context.Context, execution batchPrintExecutio
 			if errorText == "" {
 				errorText = "打印机拒绝打印命令"
 			}
+		}
+		if execution.background && commandResult.Error != "" {
+			errorText = "本地下发未确认，请核对设备状态"
 		}
 		storeResult := map[string]any{"payload": payload, "result": commandResult}
 		if err := s.store.UpdateModelPrintJobItem(mustNumericID(item["id"]), status, storeResult, errorText, mirrorName, displayName); err != nil {
@@ -431,7 +527,7 @@ func commandPrinterView(record farmstorage.CommandPrinter) map[string]any {
 	state := strings.ToLower(firstNonEmptyString(printData["gcode_state"], record.PrintStatus))
 	active := strings.Contains(state, "running") || strings.Contains(state, "printing") || strings.Contains(state, "pause")
 	return map[string]any{
-		"serial": record.Serial, "name": record.Name, "model": record.Model, "host": record.Host, "online": record.Online,
+		"machine_group": record.MachineGroup, "serial": record.Serial, "name": record.Name, "model": record.Model, "host": record.Host, "online": record.Online,
 		"bed_type":           record.BedType,
 		"local_mqtt_enabled": record.LocalMQTTEnabled, "has_access_code": strings.TrimSpace(record.AccessCode) != "", "print_status": record.PrintStatus,
 		"nozzle":          map[string]any{"diameter": record.NozzleDiameter, "type": record.NozzleType},

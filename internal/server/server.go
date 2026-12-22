@@ -165,6 +165,12 @@ func (s *Server) ServeContext(ctx context.Context, ready func()) error {
 		return err
 	}
 	defer listener.Close()
+	if s.cfg.DatabasePath != "" {
+		if err := s.store.RecoverDispatchQueue(); err != nil {
+			return err
+		}
+	}
+	defer s.batch.shutdown()
 	stopAutoRefresh := s.startGlobalAutoRefresh()
 	defer stopAutoRefresh()
 	stopAIDetection := s.startAIDetectionMonitor()
@@ -175,6 +181,7 @@ func (s *Server) ServeContext(ctx context.Context, ready func()) error {
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(done)
+		s.batch.shutdown()
 		drain, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		if httpd.Shutdown(drain) != nil {
@@ -217,6 +224,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/model-collections", s.requireAuth(s.handleModelCollections))
 	s.mux.HandleFunc("/api/model-collections/", s.requireAuth(s.handleModelCollectionDetail))
 	s.mux.HandleFunc("/api/models/", s.requireAuth(s.handleModelDetail))
+	s.mux.HandleFunc("GET /api/model-print-jobs", s.requireAuth(s.handleDispatchQueue))
 	s.mux.HandleFunc("POST /api/model-print-jobs/{id}/stop-pending", s.requireAuth(s.handleStopBatch))
 	s.mux.HandleFunc("/api/model-versions/", s.requireAuth(s.handleModelVersion))
 	s.mux.HandleFunc("/api/slicer/settings", s.requireAuth(s.handleSlicerSettings))
@@ -522,6 +530,10 @@ func (s *Server) handleModelCollectionDetail(w http.ResponseWriter, r *http.Requ
 		if deleteModels {
 			for _, modelID := range modelIDs {
 				versionIDs, deleteErr := s.store.DeleteModel(modelID)
+				if errors.Is(deleteErr, farmstorage.ErrBatchPending) {
+					s.writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "runtime": "go", "detail": farmstorage.ErrBatchPending.Error()})
+					return
+				}
 				if deleteErr != nil {
 					s.writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "runtime": "go", "detail": deleteErr.Error()})
 					return
@@ -1225,6 +1237,10 @@ func (s *Server) handleDeleteModel(w http.ResponseWriter, r *http.Request, model
 		return
 	}
 	versionIDs, err := s.store.DeleteModel(modelID)
+	if errors.Is(err, farmstorage.ErrBatchPending) {
+		s.writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "runtime": "go", "detail": farmstorage.ErrBatchPending.Error()})
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		s.writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "runtime": "go", "detail": "模型不存在"})
 		return
@@ -1366,10 +1382,14 @@ func (s *Server) handleModelVersion(w http.ResponseWriter, r *http.Request) {
 		s.handlePrepareModelVersionPrint(w, r, versionID)
 		return
 	}
-	if len(parts) == 2 && (parts[1] == "batch-print" || parts[1] == "batch-print-stream") && r.Method == http.MethodPost {
+	if len(parts) == 2 && (parts[1] == "batch-print" || parts[1] == "batch-print-stream" || parts[1] == "batch-print-queue") && r.Method == http.MethodPost {
 		versionID, err := strconv.ParseInt(parts[0], 10, 64)
 		if err != nil || versionID <= 0 {
 			s.notImplemented(w, r)
+			return
+		}
+		if parts[1] == "batch-print-queue" {
+			s.enqueueDispatch(w, r, versionID)
 			return
 		}
 		s.handleBatchModelVersionPrint(w, r, versionID, parts[1] == "batch-print-stream")
@@ -1533,7 +1553,7 @@ func (s *Server) handlePrepareModelVersionPrint(w http.ResponseWriter, r *http.R
 	sortPreparePrinters(items)
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "runtime": "go", "transport": transport, "model": model, "version": version, "printers": items,
-		"max_start_interval_seconds": maxBatchInterval,
+		"max_start_interval_seconds": maxBatchInterval, "background_dispatch": true, "grouped_dispatch": true,
 	})
 }
 
@@ -1621,6 +1641,10 @@ func (s *Server) hydrateModelVersionMetadata(version map[string]any) {
 
 func (s *Server) handleDeleteModelVersion(w http.ResponseWriter, r *http.Request, versionID int64) {
 	deleted, err := s.store.DeleteModelVersion(versionID)
+	if errors.Is(err, farmstorage.ErrBatchPending) {
+		s.writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "runtime": "go", "detail": farmstorage.ErrBatchPending.Error()})
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) || deleted == nil {
 		s.writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "runtime": "go", "detail": "版本不存在"})
 		return

@@ -600,6 +600,9 @@ func (s Store) DeleteModelVersion(versionID int64) (map[string]any, error) {
 	if err := tx.QueryRow("SELECT model_id FROM model_versions WHERE id=?", versionID).Scan(&modelID); err != nil {
 		return nil, err
 	}
+	if err := ensureNoPendingBatch(tx, modelID, versionID); err != nil {
+		return nil, err
+	}
 	now := utcNow()
 	if _, err := tx.Exec("UPDATE model_versions SET deleted_at=? WHERE id=?", now, versionID); err != nil {
 		return nil, err
@@ -638,6 +641,9 @@ func (s Store) DeleteModel(modelID int64) ([]int64, error) {
 	defer tx.Rollback()
 	var existingID int64
 	if err := tx.QueryRow("SELECT id FROM models WHERE id=?", modelID).Scan(&existingID); err != nil {
+		return nil, err
+	}
+	if err := ensureNoPendingBatch(tx, modelID, 0); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query("SELECT id FROM model_versions WHERE model_id=?", modelID)
@@ -1422,7 +1428,7 @@ func (s Store) CreateModelPrintJob(versionID int64, items []map[string]any, requ
 	}
 	defer tx.Rollback()
 	var modelID int64
-	if err := tx.QueryRow("SELECT model_id FROM model_versions WHERE id=?", versionID).Scan(&modelID); err != nil {
+	if err := tx.QueryRow("SELECT model_id FROM model_versions WHERE id=? AND deleted_at=''", versionID).Scan(&modelID); err != nil {
 		return nil, err
 	}
 	cursor, err := tx.Exec(`

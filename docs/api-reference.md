@@ -218,9 +218,11 @@ __external_spool__
 
 | Method | Path | 请求/参数 | 说明 |
 |---|---|---|---|
-| POST | `/api/model-versions/{version_id}/batch-print` | JSON `plate?,transport,printers,options?,start_interval_seconds?` | 同步发起本地或云批量打印，完成后一次性返回结果 |
-| POST | `/api/model-versions/{version_id}/batch-print-stream` | JSON `plate?,transport,printers,options?,start_interval_seconds?` | NDJSON 流式返回每一步进度，桌面和 H5 使用此接口 |
-| POST | `/api/model-print-jobs/{id}/stop-pending` | 无请求体 | 停止该批次后续下发；不发送打印机停止指令 |
+| POST | `/api/model-versions/{version_id}/batch-print-queue` | 下方 JSON | 后台排队，桌面和 H5 默认使用，HTTP 202 返回 `{"ok":true,"id":42}` |
+| GET | `/api/model-print-jobs` | 无 | 后台队列及最近结果，按执行顺序列出活跃批次，再按 ID 倒序列出历史，总计最多 32 批，不缓存 |
+| POST | `/api/model-versions/{version_id}/batch-print` | 下方 JSON | 前台同步执行本地或云批量打印，完成后一次性返回结果 |
+| POST | `/api/model-versions/{version_id}/batch-print-stream` | 下方 JSON | 前台 NDJSON 流式返回每一步进度 |
+| POST | `/api/model-print-jobs/{id}/stop-pending` | 无请求体 | 取消排队或停止该批次后续下发；不发送打印机停止指令 |
 
 请求体：
 
@@ -249,9 +251,10 @@ __external_spool__
 
 说明：
 
-- `printers` 至少一台，序列号不可重复，按数组顺序处理。单个服务实例同一时间只允许一个模型库下发批次，冲突返回 HTTP 409。
-- `prepare-print` 返回 `max_start_interval_seconds`（当前为 1800）。旧服务若缺少此字段，客户端不应在需要错峰时继续提交。`start_interval_seconds` 必须是 0–1800 的整数，省略或 0 表示不额外等待；单台按 0 处理。桌面和 H5 在多选时默认提交 60。
-- 首台立即处理。局域网发送指令或云打印调用返回后，即使回执报错，也等待设定的间隔再处理下一台；仅校验失败或本地上传失败不新增等待。等待后重新读取设备信息并校验。计时不代表实际开印时间，不涉及其他来源的打印指令或电流监测。
+- `printers` 至少一台，序列号不可重复。`plate` 可指定盘号。`prepare-print` 返回 `max_start_interval_seconds`（当前为 1800）、`background_dispatch` 和 `grouped_dispatch`。缺少相应能力时，客户端不应提交依赖该能力的请求。
+- `start_interval_seconds` 必须是 0–1800 的整数，省略或 0 表示不额外等待；单台按 0 处理。桌面和 H5 在多选时默认提交 60。默认全局错峰，按数组顺序处理。
+- 仅确认各组使用独立供电回路后才传 `grouped:true`。此时要求正数间隔、至少两组，每个 `printers[]` 需带与设备匹配的 `machine_group`，空组、未分组或不符返回 409。按组内序号稳定排序，先处理每组第一台，再处理每组第二台，依此类推。同一轮保持原数组顺序。各组使用相同间隔、独立计时，仍串行上传和发送，不同组可能同时预热。
+- 从局域网发送指令或云打印调用返回后计时，即使回执报错也保留间隔；仅校验失败或本地上传失败不新增等待。等待后重新读取设备信息并校验。计时不代表实际开印时间，不涉及其他来源的打印指令或电流监测。
 - `transport` 取值为 `local` 或 `cloud`；缺省为兼容旧调用的 `local`，不会自动回退。
 - `ams_mapping` 数组顺序对应模型中的耗材槽顺序。
 - AMS 使用全局通道编号：第一套 AMS 为 `0-3`，第二套为 `4-7`；第一套 AMS 第四槽应传 `3`。
@@ -262,6 +265,15 @@ __external_spool__
 - 本地打印校验在线、本地 MQTT、IP、Access Code、非忙碌、喷嘴口径、机型和耗材材质。
 - 云打印不要求本地 MQTT/IP/Access Code，但校验云打印运行环境、在线状态、非忙碌、喷嘴口径、机型和耗材材质。
 - 打印板类型不一致只作为警告，不强制阻断；下发成功后会回写打印机打印板类型。
+
+#### 后台队列
+
+- HTTP 202 只确认已接收。服务会在客户端离开后继续处理。单个实例最多接收 12 个活跃后台批次（含执行中），按提交顺序逐批执行。下一后台批次不会早于上一后台批次最后一次指令的间隔截止时间开始。队列已满、设备与活跃批次重复、前后台批次冲突或两个前台批次冲突均返回 409。
+- `GET /api/model-print-jobs` 返回 `{"ok":true,"jobs":[...]}`。每批含 `id,model_name,plate,transport,created_at,grouped,start_interval_seconds,status,items`。`status` 为 `queued`、`running`、`completed`、`cancelled` 或 `interrupted`。`completed` 表示处理完毕，不代表全部成功。`items` 按实际顺序返回 `serial,printer_name,machine_group,status,error?`，状态为 `pending`、`ok`、`failed`、`cancelled` 或 `interrupted`。
+- 执行中可含 `stage`（同流式事件名）、`current`（从 1 开始）、`remaining_seconds`（正在等待时）及 `stopping`。`stop-pending` 可取消尚未开始的整批，或仅停止正在执行批次的后续设备，不影响其他批次。
+- 活跃批次引用的模型或版本不可删除（409）。执行前校验版本文件，逐台核对账号与设备绑定，分组错峰时还核对分组。服务重启不会重放未完成批次：已记录的结果保留，未确认项标记为 `interrupted`。若未收到提交回执，先查队列和设备状态，切勿自动重试。
+
+#### 前台执行
 
 同步打印示例：
 
@@ -308,7 +320,7 @@ complete
 
 向 `stop-pending` 提交当前 `job.id`，正在处理的设备继续，不再开始处理后续设备。批次不存在或已结束返回 HTTP 409。以 `complete.result` 为准：有取消时 `status` 为 `cancelled`，`cancelled_count` 不计入 `failed_count`；对应 `results` 条目含 `cancelled:true`，不单独发送 `printer_done`。`success_count` 只代表下发成功，不保证已经开始打印。
 
-两个接口都需要保持连接，长批次建议使用流式接口并关闭代理缓冲。服务器检测到连接中断后不再处理后续设备，未确认的记录标为 `interrupted`。未收到 `complete` 时请先核对设备状态，不要自动重试。
+两个前台接口都需要保持连接；使用流式接口时请关闭代理缓冲。需要离开页面时请选择后台队列。服务器检测到连接中断后不再处理后续设备，未确认的记录标为 `interrupted`。未收到 `complete` 时请先核对设备状态，不要自动重试。
 
 ### 上传切片文件云打印
 
