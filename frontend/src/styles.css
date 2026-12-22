@@ -7022,6 +7022,9 @@ button.snapshot-empty {
 .batch-queue-label span,
 .batch-pacing small,
 .batch-stop-note { color: #64748b; font-size: 13px; }
+.batch-group-ack { display: grid; gap: 2px; padding-block: 4px; }
+.batch-group-ack .el-checkbox { height: auto; white-space: normal; }
+.batch-background { flex-wrap: wrap; padding: 0 12px; background: #f1f5f9; border-radius: 8px; }
 .batch-pacing-controls { display: flex; flex-wrap: wrap; gap: 8px; }
 .batch-pacing-controls .el-button { margin: 0; }
 .batch-pacing-controls .el-input { flex: 1; min-width: 118px; }
@@ -7036,7 +7039,7 @@ button.snapshot-empty {
   overflow: auto;
   display: grid;
   grid-auto-rows: max-content;
-  gap: 12px;
+  gap: 9px;
 }
 
 .batch-progress-head {

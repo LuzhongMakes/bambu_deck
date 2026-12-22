@@ -226,6 +226,8 @@ export type BatchPrinterItem = {
 };
 
 export type BatchPrintPrepare = {
+  grouped_dispatch?: boolean;
+  background_dispatch?: boolean;
   max_start_interval_seconds?: number;
   ok?: boolean;
   model?: ModelItem;

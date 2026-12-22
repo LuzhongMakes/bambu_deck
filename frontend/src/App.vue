@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { dispatchPlan, historyGroups, interruptDispatch, newDispatch, offsetLabel, paceChoices, streamDispatch, updateDispatch, type DispatchTarget } from "./batchDispatch";
+import DispatchQueue from "./components/DispatchQueue.vue";
+import { schedule, type QueueResponse } from "./dispatchQueue";
+import { historyGroups, interruptDispatch, newDispatch, paceChoices, streamDispatch, updateDispatch, type DispatchTarget } from "./batchDispatch";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   Aim,
@@ -518,6 +520,8 @@ type BatchPrinterItem = {
 };
 
 type BatchPrintPayload = {
+  grouped_dispatch?: boolean;
+  background_dispatch?: boolean;
   max_start_interval_seconds?: number;
   model?: ModelDetail;
   version?: ModelVersion;
@@ -1041,7 +1045,20 @@ const batchRun = ref(newDispatch());
 const pendingBatchPrinters = ref<DispatchTarget[]>([]);
 const batchPaced = ref(true);
 const batchSeconds = ref("60");
-const batchPlan = computed(() => dispatchPlan(pendingBatchPrinters.value.length, batchPaced.value, batchSeconds.value, batchData.value?.max_start_interval_seconds));
+const batchGrouped = ref(false);
+const batchBackground = ref(false);
+const queueVisible = ref(false);
+const queueFocus = ref(0);
+const batchPlan = computed(() => schedule(pendingBatchPrinters.value, batchPaced.value, batchSeconds.value,
+  batchData.value?.max_start_interval_seconds, batchGrouped.value, batchBackground.value));
+const reviewSteps = computed(() => batchReview.value ? newDispatch(batchPlan.value.ordered).steps : batchRun.value.steps);
+function openQueue(id = 0) {
+  queueFocus.value = id;
+  queueVisible.value = true;
+}
+function loadQueue() { return fetchJson<QueueResponse>("/api/model-print-jobs"); }
+function cancelQueued(id: number) { return fetchJson(`/api/model-print-jobs/${id}/stop-pending`, { method: "POST" }); }
+
 const batchReview = computed(() => !batchProgressRunning.value && !batchRun.value.finished);
 const batchProgressTitle = ref("");
 const batchRefreshSerialsAfterClose = ref<string[]>([]);
@@ -4775,6 +4792,8 @@ async function submitBatchPrint() {
   pendingBatchPrinters.value = printersPayload;
   batchRun.value = newDispatch(printersPayload);
   batchPaced.value = true;
+  batchGrouped.value = false;
+  batchBackground.value = !!batchData.value?.background_dispatch;
   batchSeconds.value = "60";
   batchRefreshSerialsAfterClose.value = [];
   batchProgressTitle.value = batchData.value?.model?.name || (batchData.value?.version ? versionTitle(batchData.value.version) : "") || "批量打印";
@@ -4806,7 +4825,7 @@ function collectBatchPrintersPayload() {
     })
     .map((item) => {
       const serial = batchPrinterKey(item);
-      return { serial, printer_name: item.printer?.name || undefined, ams_mapping: completeBatchMapping(item).filter(Boolean) };
+      return { serial, machine_group: item.printer?.machine_group, printer_name: item.printer?.name || undefined, ams_mapping: completeBatchMapping(item).filter(Boolean) };
     });
   if (!printersPayload.length) {
     ElMessage.warning("请选择至少一台打印机");
@@ -4909,12 +4928,12 @@ function handleBatchDialogClosed() {
 }
 
 function closeBatchProgressDialog() {
-  if (batchProgressRunning.value) return;
+  if (batchSubmitting.value) return;
   batchProgressDialogVisible.value = false;
 }
 
 function handleBatchProgressDialogClose(done: () => void) {
-  if (batchProgressRunning.value) {
+  if (batchSubmitting.value) {
     ElMessage.warning("批量打印执行中，请等待当前步骤完成");
     return;
   }
@@ -4935,14 +4954,30 @@ async function stopBatchPending() {
 
 async function startBatchProgressRun() {
   if (!activeBatchVersionId.value || !batchReview.value || !pendingBatchPrinters.value.length || batchPlan.value.error) return;
+  if (batchSubmitting.value) return;
   batchSubmitting.value = true;
+  const payload = {
+    plate: batchPlate.value, printers: pendingBatchPrinters.value, options: batchPrintOptions.value,
+    transport: batchTransport.value, start_interval_seconds: batchPlan.value.seconds, grouped: batchPlan.value.grouped
+  };
+  if (batchBackground.value) {
+    try {
+      const accepted = await fetchJson<{ id: number }>(`/api/model-versions/${activeBatchVersionId.value}/batch-print-queue`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+      });
+      batchProgressDialogVisible.value = false;
+      batchDialogVisible.value = false;
+      openQueue(accepted.id);
+    } catch (error) {
+      ElMessage.error((error instanceof Error ? error.message : "提交未确认") + "。请先查看下发队列，勿重复提交。");
+    } finally { batchSubmitting.value = false; }
+    return;
+  }
+  batchRun.value = newDispatch(batchPlan.value.ordered);
   batchProgressRunning.value = true;
   const run = batchRun.value;
   try {
-    await streamDispatch(`/api/model-versions/${activeBatchVersionId.value}/batch-print-stream`, {
-      plate: batchPlate.value, printers: pendingBatchPrinters.value, options: batchPrintOptions.value,
-      transport: batchTransport.value, start_interval_seconds: batchPlan.value.seconds
-    }, event => {
+    await streamDispatch(`/api/model-versions/${activeBatchVersionId.value}/batch-print-stream`, payload, event => {
       updateDispatch(run, event);
       if (event.event === "printer_done" && event.result.ok) markBatchPrinterDispatched(event.result.serial);
       if (event.event === "complete") recordResult("批量打印", event.result, event.result.ok);
@@ -8954,7 +8989,7 @@ watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
         <div class="page-head">
           <div>
             <h1>模型库</h1>
-            <p>按模型管理 3MF 版本、缩略图、分类标签和打印历史。</p>
+            <el-button type="primary" link @click="openQueue()">后台下发队列 →</el-button>
           </div>
           <div class="page-actions">
             <input ref="modelImportInput" class="model-import-input" type="file" accept=".zip,application/zip" @change="handleModelImportFile">
@@ -11029,6 +11064,10 @@ watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
     </el-dialog>
 
 
+    <el-drawer v-model="queueVisible" size="min(510px, 96vw)" title="后台下发队列" destroy-on-close>
+      <DispatchQueue v-if="queueVisible" :focus="queueFocus" :load="loadQueue" :cancel="cancelQueued" />
+    </el-drawer>
+
     <el-dialog v-model="batchDialogVisible" width="min(1180px, 96vw)" align-center class="batch-dialog" @close="handleBatchDialogClosed">
       <template #header>
         <div class="drawer-title">
@@ -11215,6 +11254,7 @@ watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
         <div class="batch-selection-footer">
           <div>
             <strong>已选 {{ batchStats.selected }} 台</strong>
+            <el-button v-if="batchData?.background_dispatch" link type="primary" @click="openQueue()">查看队列</el-button>
             <span v-if="batchStats.selected > batchStats.selectedVisible"> · 含筛选外 {{ batchStats.selected - batchStats.selectedVisible }} 台</span>
             <span v-else-if="batchStats.selected > 1"> · 下一步可设置错峰启动</span>
             <el-button v-if="batchRun.finished" link type="primary" @click="batchProgressDialogVisible = true">查看上次结果</el-button>
@@ -11233,7 +11273,7 @@ watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
           <span>{{ batchTransport === 'cloud' ? '云打印' : '本地打印' }} · 第 {{ batchPlate }} 盘 · {{ batchRun.steps.length }} 台</span>
         </div>
       </template>
-      <div class="batch-progress-shell">
+      <div class="batch-progress-shell" v-loading="batchSubmitting && batchReview">
         <section class="batch-progress-head">
           <div>
             <strong>{{ batchProgressTitle }}</strong>
@@ -11244,15 +11284,23 @@ watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
         <section v-if="batchReview && batchRun.steps.length > 1" class="batch-pacing">
           <div class="batch-pacing-title">
             <strong>错峰启动</strong>
-            <el-switch v-model="batchPaced" aria-label="错峰启动" />
+            <el-switch v-model="batchPaced" aria-label="错峰启动" @change="batchGrouped = false" />
           </div>
           <div v-if="batchPaced" class="batch-pacing-controls">
             <el-button v-for="n in paceChoices" :key="n" :type="batchSeconds === String(n) ? 'primary' : 'default'" @click="batchSeconds = String(n)">{{ n }} 秒</el-button>
             <el-input v-model="batchSeconds" inputmode="numeric" aria-label="自定义间隔秒数" placeholder="输入间隔"><template #prepend>自定义</template><template #append>秒</template></el-input>
           </div>
+          <div v-if="batchData?.grouped_dispatch && batchPlan.canGroup" class="batch-group-ack">
+            <el-checkbox v-model="batchGrouped">按组独立错峰 · 我已确认各组使用独立供电回路</el-checkbox>
+            <small>不同组之间不等待，可能同时预热。共用回路时请保持全局错峰。</small>
+          </div>
           <strong :class="{ 'batch-caution': batchPlan.error || !batchPaced }">{{ batchPlan.summary }}</strong>
           <small v-if="batchPaced">按下发顺序估算，不含上传和响应时间。间隔控制指令发送，不保证预热不重叠。</small>
         </section>
+        <div v-if="batchReview && batchData?.background_dispatch" class="batch-queue-label batch-background">
+          <el-switch v-model="batchBackground" active-text="后台排队" aria-label="后台排队" />
+          <span>{{ batchBackground ? '按队列顺序执行，可关页面，请保持服务运行' : '前台执行，需保持页面打开' }}</span>
+        </div>
         <div class="batch-queue-label">
           <strong>下发顺序</strong>
           <span v-if="batchProgressRunning">请保持页面打开</span>
@@ -11260,7 +11308,7 @@ watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
           <span v-else>共 {{ batchRun.steps.length }} 台</span>
         </div>
         <section class="batch-progress-list">
-          <article v-for="(step, index) in batchRun.steps" :key="step.serial" class="batch-progress-step" :class="`is-${step.status}`">
+          <article v-for="(step, index) in reviewSteps" :key="step.serial" class="batch-progress-step" :class="`is-${step.status}`">
             <span class="batch-progress-icon">
               <el-icon v-if="step.status === 'running'" class="batch-progress-spinner"><Loading /></el-icon>
               <el-icon v-else-if="step.status === 'success'"><CircleCheckFilled /></el-icon>
@@ -11268,17 +11316,17 @@ watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
               <template v-else>{{ index + 1 }}</template>
             </span>
             <span class="batch-progress-copy">
-              <strong>{{ step.printer_name || displaySerial(step.serial) }}</strong>
+              <strong>{{ step.printer_name || displaySerial(step.serial) }}<template v-if="step.machine_group"> · {{ step.machine_group }}</template></strong>
               <small v-if="step.status === 'failed'">{{ step.detail }}</small>
             </span>
-            <span class="batch-progress-status">{{ batchReview ? offsetLabel(index, batchPlan) : step.status === 'failed' ? '失败' : step.detail }}</span>
+            <span class="batch-progress-status">{{ batchReview ? batchPlan.labels[index] : step.status === 'failed' ? '失败' : step.detail }}</span>
           </article>
         </section>
       </div>
       <template #footer>
         <template v-if="batchReview">
           <el-button @click="closeBatchProgressDialog">返回选机</el-button>
-          <el-button type="primary" :disabled="!!batchPlan.error" @click="startBatchProgressRun">确认{{ batchPlan.seconds ? '错峰' : batchRun.steps.length > 1 ? '连续' : '' }}下发 {{ batchRun.steps.length }} 台</el-button>
+          <el-button type="primary" :loading="batchSubmitting" :disabled="!!batchPlan.error" @click="startBatchProgressRun">{{ batchBackground ? '确认加入队列' : '确认前台下发' }} · {{ batchRun.steps.length }} 台</el-button>
         </template>
         <template v-else-if="batchProgressRunning">
           <span class="batch-stop-note">停止后，正在处理和已下发的设备不受影响</span>

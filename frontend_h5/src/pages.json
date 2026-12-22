@@ -55,6 +55,10 @@
       }
     },
     {
+      "path": "pages/dispatch-queue/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
       "path": "pages/batch-print/index",
       "style": {
         "navigationStyle": "custom"

@@ -83,7 +83,7 @@ export async function streamDispatch(url: string, payload: object, receive: (eve
   }
 }
 
-export type DispatchTarget = { serial: string; printer_name?: string; ams_mapping: string[] };
+export type DispatchTarget = { serial: string; machine_group?: string; printer_name?: string; ams_mapping: string[] };
 export type DispatchStep = DispatchTarget & {
   status: "pending" | "running" | "success" | "failed" | "cancelled" | "unknown";
   detail: string;
