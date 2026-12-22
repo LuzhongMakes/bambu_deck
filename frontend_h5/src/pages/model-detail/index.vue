@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { historyGroups } from "../../../../frontend/src/batchDispatch";
 import { computed, ref, watch } from "vue";
 import { onLoad, onShow } from "@dcloudio/uni-app";
 import AppHeader from "../../components/AppHeader.vue";
-import type { ModelItem, ModelPrintJob } from "../../types";
+import type { ModelItem } from "../../types";
 import { modelApi, modelThumbnail } from "../../services/farm";
 import { showError } from "../../services/http";
 import { chooseDocument } from "../../platform/files";
@@ -54,7 +55,7 @@ async function saveVersion() { if (!activeVersion.value?.id || saving.value) ret
 async function deleteVersion() { if (!activeVersion.value?.id || saving.value) return; const confirm = await uni.showModal({ title: "删除当前版本", content: `V${activeVersion.value.version_no} 将被永久删除，模型其它版本不受影响。`, confirmText: "删除", confirmColor: "#c43d4b" }); if (!confirm.confirm) return; saving.value = true; try { await modelApi.removeVersion(activeVersion.value.id); versionEditVisible.value = false; uni.showToast({ title: "版本已删除", icon: "success" }); await loadModel(); } catch (error) { showError(error, "删除版本失败"); } finally { saving.value = false; } }
 async function deleteModel() { if (!model.value || saving.value) return; const confirm = await uni.showModal({ title: "删除整个模型", content: `将删除「${model.value.name}」的全部版本文件和历史关联，此操作不可恢复。`, confirmText: "删除模型", confirmColor: "#c43d4b" }); if (!confirm.confirm) return; saving.value = true; try { await modelApi.remove(model.value.id); uni.showToast({ title: "模型已删除", icon: "success" }); setTimeout(back, 500); } catch (error) { showError(error, "删除模型失败"); } finally { saving.value = false; } }
 function maskedSerial(value?: string) { const serial = String(value || ""); return serial.length > 7 ? `${serial.slice(0,3)}${"*".repeat(Math.max(4,serial.length-7))}${serial.slice(-4)}` : serial; }
-function jobMachines(job: ModelPrintJob, ok: boolean) { return (job.items || []).filter((item) => (item.status === "ok") === ok).map((item) => item.printer_name || maskedSerial(item.serial)).filter(Boolean).join("、"); }
+
 function jobTime(value?: string) { const timestamp = Date.parse(String(value || "")); return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString("zh-CN", { hour12:false }) : value || "时间未记录"; }
 </script>
 
@@ -88,7 +89,7 @@ function jobTime(value?: string) { const timestamp = Date.parse(String(value || 
       </view>
       <view class="history-panel">
         <view class="history-head" @tap="historyOpen=!historyOpen"><view><text>打印历史</text><small>当前版本与模型汇总</small></view><view class="history-pills"><text>{{ activeVersion?.history?.job_count || 0 }} 批</text><text class="success">成功 {{ activeVersion?.history?.success_count || 0 }}</text><text class="failed">失败 {{ activeVersion?.history?.failed_count || 0 }}</text></view><wd-icon :name="historyOpen ? 'arrow-up' : 'arrow-down'" size="27rpx" /></view>
-        <view v-if="historyOpen" class="history-body"><view class="model-history-summary"><text>模型累计 {{ model.print_history?.total_jobs || model.total_print_jobs || 0 }} 批</text><text>成功 {{ model.print_history?.success_count || model.total_success_count || 0 }}</text><text>失败 {{ model.print_history?.failed_count || model.total_failed_count || 0 }}</text></view><view v-for="job in (activeVersion?.history?.jobs || []).slice(0,3)" :key="job.id" class="history-job"><view><text>批次 #{{ job.id }}</text><small>{{ jobTime(job.created_at) }}</small></view><view class="job-counts"><text>{{ job.success_count || 0 }} 成功</text><text v-if="job.failed_count" class="failed">{{ job.failed_count }} 失败</text></view><small v-if="jobMachines(job,true)">成功：{{ jobMachines(job,true) }}</small><small v-if="jobMachines(job,false)" class="error-line">失败：{{ jobMachines(job,false) }}</small></view><view v-if="!activeVersion?.history?.job_count" class="history-empty">当前版本还没有打印记录</view></view>
+        <view v-if="historyOpen" class="history-body"><view class="model-history-summary"><text>模型累计 {{ model.print_history?.total_jobs || model.total_print_jobs || 0 }} 批</text><text>成功 {{ model.print_history?.success_count || model.total_success_count || 0 }}</text><text>失败 {{ model.print_history?.failed_count || model.total_failed_count || 0 }}</text></view><view v-for="job in (activeVersion?.history?.jobs || []).slice(0,3)" :key="job.id" class="history-job"><view><text>批次 #{{ job.id }}</text><small>{{ jobTime(job.created_at) }}</small></view><view class="job-counts"><text>{{ job.success_count || 0 }} 成功</text><text v-if="job.failed_count" class="failed">{{ job.failed_count }} 失败</text></view><small v-for="entry in historyGroups(job.items, maskedSerial)" :key="entry.label" :class="{ 'error-line': entry.label === '失败' }">{{ entry.text }}</small></view><view v-if="!activeVersion?.history?.job_count" class="history-empty">当前版本还没有打印记录</view></view>
       </view>
       <button class="print-model" :disabled="!selected?.printable" @tap="openBatchPrint"><wd-icon name="play-circle" size="34rpx" /><text>{{ selected ? `打印第 ${selected.index} 盘` : "暂无可打印盘" }}</text><wd-icon name="arrow-right" size="28rpx" /></button>
     </view>

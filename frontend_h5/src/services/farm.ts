@@ -1,4 +1,5 @@
-import type { AIDetectionLog, AIDetectionState, BatchPrintOptions, BatchPrintPrepare, BatchPrintResult, CloudAccountPayload, CloudPrinter, CloudReprintPreview, CloudTask, Dashboard, ModelImportPreview, ModelItem, ModelsPayload, ModelVersion, Printer, StorageFile, StoragePayload } from "../types";
+import { streamDispatch, type DispatchTarget, type DispatchEvent } from "../../../frontend/src/batchDispatch";
+import type { AIDetectionLog, AIDetectionState, BatchPrintOptions, BatchPrintPrepare, CloudAccountPayload, CloudPrinter, CloudReprintPreview, CloudTask, Dashboard, ModelImportPreview, ModelItem, ModelsPayload, ModelVersion, Printer, StorageFile, StoragePayload } from "../types";
 import { resolveApiUrl } from "../platform/runtime";
 import { formData, formEncoded, request, upload } from "./http";
 
@@ -89,13 +90,10 @@ export const modelApi = {
       header: { "Content-Type": "application/json" },
       data: { ...(serials ? { serials } : {}), plate }
     }),
-  batchPrint: (versionId: number, printers: Array<{ serial: string; printer_name?: string; ams_mapping: string[] }>, options: BatchPrintOptions, plate?: number) =>
-    request<BatchPrintResult>(`/api/model-versions/${versionId}/batch-print`, {
-      method: "POST",
-      header: { "Content-Type": "application/json" },
-      data: { printers, options, plate },
-      timeout: 180000
-    }),
+  batchPrint: (versionId: number, printers: DispatchTarget[], options: BatchPrintOptions, seconds: number, receive: (event: DispatchEvent) => void, plate?: number) =>
+    streamDispatch(resolveApiUrl(`/api/model-versions/${versionId}/batch-print-stream`),
+      { printers, options, plate, start_interval_seconds: seconds }, receive, () => uni.reLaunch({ url: "/pages/login/index" })),
+  stopBatch: (jobId: number) => request(`/api/model-print-jobs/${jobId}/stop-pending`, { method: "POST" }),
   create: (values: { name: string; group_name?: string; tags?: string[]; collection_id?: number | null }) => request<{ ok?: boolean; model: ModelItem }>("/api/models", { method: "POST", header: { "Content-Type": "application/json" }, data: values }),
   update: (id: number, values: { name: string; group_name?: string; tags?: string[]; collection_id?: number | null }) => request<{ ok?: boolean; model: ModelItem }>(`/api/models/${id}`, { method: "PATCH", header: { "Content-Type": "application/json" }, data: values }),
   remove: (id: number) => request(`/api/models/${id}?confirm=true`, { method: "DELETE" }),

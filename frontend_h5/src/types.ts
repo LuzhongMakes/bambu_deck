@@ -226,6 +226,7 @@ export type BatchPrinterItem = {
 };
 
 export type BatchPrintPrepare = {
+  max_start_interval_seconds?: number;
   ok?: boolean;
   model?: ModelItem;
   version?: ModelVersion;
@@ -237,14 +238,6 @@ export type BatchPrintOptions = {
   flow_cali: boolean;
   vibration_cali: boolean;
   timelapse: boolean;
-};
-
-export type BatchPrintResult = {
-  ok?: boolean;
-  status?: string;
-  success_count?: number;
-  failed_count?: number;
-  results?: Array<{ serial?: string; printer_name?: string; ok?: boolean; error?: string; result?: { error?: string } }>;
 };
 
 export type AIDetectionState = {

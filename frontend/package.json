@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build:launcher": "vite build --config launcher.vite.mjs",
+    "test:dispatch": "node --experimental-strip-types --test scripts/test-dispatch.mjs",
     "test:toolpath": "node --experimental-strip-types --test scripts/test-toolpath.mjs",
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "vue-tsc --noEmit && vite build",
