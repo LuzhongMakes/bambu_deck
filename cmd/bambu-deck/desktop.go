@@ -29,6 +29,8 @@ var panel embed.FS
 func init() { desktop = launch }
 func launch() error {
 	c := newController(server.ConfigFromEnv())
+	var updates updateSession
+	defer updates.close()
 	assets, err := fs.Sub(panel, "panel")
 	if err != nil {
 		return err
@@ -99,8 +101,8 @@ func launch() error {
 			if e = os.MkdirAll(folder, 0700); e == nil {
 				e = app.Browser.OpenFile(folder)
 			}
-		case "update":
-			msg, e = checkUpdate()
+		case "update", "update-release", "update-download", "update-install", "update-folder":
+			msg, e = updates.handle(c, r, app.Browser.OpenFile, app.Browser.OpenURL)
 		case "copy":
 			var text string
 			if e = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&text); e == nil && !app.Clipboard.SetText(text) {

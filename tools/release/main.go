@@ -17,6 +17,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 var documents = []string{"README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "SECURITY.md"}
@@ -149,17 +151,25 @@ func source(work string) {
 	}
 	archive(work, "bambu-deck-source", files, ".")
 }
-func build(work, target, arch string) {
+func build(work, target, arch, version string) {
 	name := "bambu-deck-" + target + "-" + arch
 	root := filepath.Join(work, name)
 	env := append(os.Environ(), "GOOS="+target, "GOARCH="+arch)
 	flags := "-s -w -X main.buildTime=" + time.Now().UTC().Format(time.RFC3339)
+	if version != "" {
+		flags += " -X main.releaseVersion=" + version
+	}
 	dest := filepath.Join(root, "bambu-deck.exe")
 	if target == "darwin" {
 		env = append(env, "CGO_ENABLED=1")
 		app := filepath.Join(root, "BambuDeckLauncher.app")
 		dest = filepath.Join(app, "Contents", "MacOS", "bambu-deck")
-		write(filepath.Join(app, "Contents", "Info.plist"), read("tools/release/Info.plist"))
+		plist := read("tools/release/Info.plist")
+		if version != "" {
+			numeric := strings.FieldsFunc(version, func(r rune) bool { return r == '-' || r == '+' })[0]
+			plist = regexp.MustCompile(`(<key>CFBundleShortVersionString</key><string>)[^<]+`).ReplaceAll(plist, []byte("${1}"+numeric))
+		}
+		write(filepath.Join(app, "Contents", "Info.plist"), plist)
 	} else {
 		env = append(env, "CGO_ENABLED=0")
 		flags += " -H=windowsgui"
@@ -203,7 +213,12 @@ func build(work, target, arch string) {
 func main() {
 	ui := flag.Bool("ui-only", false, "build Web and H5 only")
 	src := flag.Bool("source-only", false, "create clean source archive only")
+	tag := flag.String("version", "", "release tag, for example v1.0.0-rc.3")
 	flag.Parse()
+	version := strings.TrimPrefix(*tag, "v")
+	if *tag != "" && (!regexp.MustCompile(`^\d+\.\d+\.\d+([-+]|$)`).MatchString(version) || !semver.IsValid("v"+version)) {
+		log.Fatal("invalid full release version")
+	}
 	check(os.MkdirAll("release", 0755))
 	work, err := os.MkdirTemp("release", ".stage-")
 	check(err)
@@ -229,7 +244,7 @@ func main() {
 	write("cmd/bambu-deck/panel/favicon.png", read("static/favicon.png"))
 	source(work)
 	if runtime.GOOS == "darwin" {
-		build(work, "darwin", runtime.GOARCH)
+		build(work, "darwin", runtime.GOARCH, version)
 	}
-	build(work, "windows", "amd64")
+	build(work, "windows", "amd64", version)
 }

@@ -5,23 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/version"
 	"io"
 	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"bambu-deck-go/internal/server"
 )
 
-const releaseVersion = "1.0.0"
+// Official packages set this from the GitHub tag with -ldflags.
+var releaseVersion = "1.0.0-rc.2"
 
 var buildTime string
 
@@ -54,7 +51,7 @@ func newController(cfg server.Config) *controller {
 	if cfg.Host != "127.0.0.1" && cfg.Host != "localhost" {
 		settings.Mode = "lan"
 	}
-	c := &controller{cfg: cfg, view: snapshot{Network: settings, State: "stopped", Version: releaseVersion + "-rc.2", Built: buildTime}}
+	c := &controller{cfg: cfg, view: snapshot{Network: settings, State: "stopped", Version: releaseVersion, Built: buildTime}}
 	if b, e := os.ReadFile(c.path()); e == nil {
 		var n network
 		if json.Unmarshal(b, &n) == nil && n.valid() {
@@ -255,35 +252,4 @@ func (c *controller) control(action string, n network) error {
 		return errors.New("未知操作")
 	}
 	return c.start()
-}
-
-func checkUpdate() (string, error) {
-	raw := os.Getenv("BAMBU_DECK_UPDATE_URL")
-	if raw == "" {
-		return "尚未配置版本源", nil
-	}
-	u, e := url.Parse(raw)
-	if e != nil || u.Scheme != "https" || u.Host == "" {
-		return "", errors.New("版本源需为 HTTPS 地址")
-	}
-	client := http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, e := client.Get(raw)
-	if e != nil {
-		return "", errors.New("无法连接版本源")
-	}
-	defer resp.Body.Close()
-	var m struct {
-		Tag string `json:"tag_name"`
-	}
-	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&m) != nil {
-		return "", errors.New("无法读取版本信息")
-	}
-	v := strings.TrimPrefix(m.Tag, "v")
-	if !version.IsValid("go" + v) {
-		return "", errors.New("版本号格式无效")
-	}
-	if version.Compare("go"+v, "go"+releaseVersion) > 0 {
-		return "发现新版本 v" + v, nil
-	}
-	return "当前已是最新版本", nil
 }

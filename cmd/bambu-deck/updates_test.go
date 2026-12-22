@@ -1,0 +1,242 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"bambu-deck-go/internal/server"
+)
+
+type releaseTransport func(*http.Request) (*http.Response, error)
+
+func (f releaseTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func fakeResponse(code int, b []byte) *http.Response {
+	return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(b))}
+}
+
+func TestUpdateVersionAndAssetSelection(t *testing.T) {
+	const filename = "bambu-deck-windows-amd64.zip"
+	valid := releaseAsset{Name: filename, State: "uploaded", Size: 100, Digest: "sha256:" + strings.Repeat("a", 64)}
+	list := []githubRelease{{Tag: "v1.0.1-rc.2"}, {Tag: "v8.0.0", Draft: true}, {Tag: "v1.0.0", Assets: []releaseAsset{{Name: "bambu-deck-source.zip", Size: 10}, valid}}, {Tag: "v1.0.1-rc.10", Prerelease: true}, {Tag: "../v9.0.0"}}
+	for _, row := range []struct {
+		current string
+		preview bool
+		want    string
+		newer   bool
+	}{
+		{"1.0.0-rc.2", false, "v1.0.0", true}, {"1.0.0", false, "v1.0.0", false}, {"2.0.0", true, "v1.0.1-rc.10", false}, {"1.0.1-rc.9", true, "v1.0.1-rc.10", true},
+	} {
+		o, err := selectUpdate(list, row.current, "windows-amd64", row.preview, false)
+		if err != nil || o.Tag != row.want || o.Newer != row.newer {
+			t.Fatal(o, err)
+		}
+		if row.newer && !row.preview && (o.Filename != filename || o.Problem != "") {
+			t.Fatal(o)
+		}
+	}
+	for _, bad := range []releaseAsset{{Name: filename, State: "uploaded", Size: 20}, {Name: filename, State: "uploaded", Size: 1, Digest: "sha256:invalid"}, {Name: filename, State: "uploaded", Size: maxArchiveSize + 1, Digest: valid.Digest}, {Name: "bambu-deck-darwin-arm64.zip", State: "uploaded", Size: 2, Digest: valid.Digest}} {
+		o, err := selectUpdate([]githubRelease{{Tag: "v1.2.3", Assets: []releaseAsset{bad}}}, "1.0.0", "windows-amd64", false, false)
+		if err != nil || o.Problem == "" {
+			t.Fatal(o, err)
+		}
+	}
+}
+
+// Entirely synthetic portable release. Files are inert text, never executed.
+func fixturePackage(t *testing.T, folder, extra string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	paths := []string{"static/element-ui/.vite/manifest.json", "static/h5/index.html"}
+	if strings.Contains(folder, "darwin") {
+		paths = append(paths, "BambuDeckLauncher.app/Contents/MacOS/bambu-deck", "BambuDeckLauncher.app/Contents/Info.plist")
+	} else {
+		paths = append(paths, "bambu-deck.exe")
+	}
+	if extra != "" {
+		paths = append(paths, extra)
+	}
+	for _, name := range paths {
+		h := &zip.FileHeader{Name: folder + "/" + name}
+		if name == "link" {
+			h.SetMode(os.ModeSymlink | 0777)
+		}
+		f, err := w.CreateHeader(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = io.WriteString(f, "demo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func fixtureController(t *testing.T) *controller {
+	t.Helper()
+	for _, key := range []string{"BAMBU_DECK_UPDATE_URL", "BAMBU_DECK_APP_ROOT", "DATABASE_PATH", "BAMBU_DECK_LOG_PATH"} {
+		t.Setenv(key, "")
+	}
+	root := filepath.Join(t.TempDir(), "old")
+	for _, dir := range []string{"data", "logs"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "demo.txt"), []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return newController(server.Config{AppRoot: root, DatabasePath: filepath.Join(root, "data", "bambu_deck.sqlite3"), Host: "127.0.0.1", Port: "0"})
+}
+
+func TestUpdateDownloadAndInstall(t *testing.T) {
+	for _, sidecar := range []bool{false, true} {
+		t.Run(fmt.Sprint("sidecar=", sidecar), func(t *testing.T) {
+			c := fixtureController(t)
+			folder := "bambu-deck-" + runtime.GOOS + "-" + runtime.GOARCH
+			filename := folder + ".zip"
+			raw := fixturePackage(t, folder, "")
+			sum := fmt.Sprintf("%x", sha256.Sum256(raw))
+			digest := "sha256:" + sum
+			if sidecar {
+				digest = ""
+			}
+			meta := fmt.Sprintf(`[{"tag_name":"v3.1.0","assets":[{"name":%q,"size":%d,"digest":%q,"state":"uploaded","browser_download_url":"https://ignored.invalid/file"},{"name":%q,"state":"uploaded"}]}]`, filename, len(raw), digest, filename+".sha256")
+			asset := releaseSite + "/download/v3.1.0/" + filename
+			u := updateSession{transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method != "GET" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+					t.Fatal("unexpected credentials")
+				}
+				switch r.URL.String() {
+				case releaseAPI:
+					return fakeResponse(200, []byte(meta)), nil
+				case asset + ".sha256":
+					if !sidecar {
+						t.Fatal("unneeded sidecar")
+					}
+					return fakeResponse(200, []byte(sum+"  "+filename+"\n")), nil
+				case asset:
+					resp := fakeResponse(302, nil)
+					resp.Header.Set("Location", "https://release-assets.githubusercontent.com/fixture")
+					return resp, nil
+				case "https://release-assets.githubusercontent.com/fixture":
+					return fakeResponse(200, raw), nil
+				}
+				t.Fatal("unexpected endpoint")
+				return nil, nil
+			})}
+			defer u.close()
+			call := func(action, body string, wantError bool) string {
+				t.Helper()
+				req := httptest.NewRequest("POST", "/control/"+action, strings.NewReader(body))
+				result, err := u.handle(c, req, nil, nil)
+				if (err != nil) != wantError {
+					t.Fatal(action, err)
+				}
+				return result
+			}
+			var info updateOffer
+			if json.Unmarshal([]byte(call("update", "{}", false)), &info) != nil || !info.Newer || info.Filename != filename {
+				t.Fatal(info)
+			}
+			const accepted = `{"tag":"v3.1.0","confirm":true}`
+			call("update-download", `{"tag":"v3.0.0"}`, true)
+			if call("update-download", accepted, false) != sum {
+				t.Fatal("digest mismatch")
+			}
+			call("update-install", `{"tag":"v3.1.0"}`, true)
+			c.view.State = "running"
+			call("update-install", accepted, true)
+			c.view.State = "stopped"
+			path := call("update-install", accepted, false)
+			if path == c.cfg.AppRoot || filepath.Dir(path) != filepath.Dir(c.cfg.AppRoot) {
+				t.Fatal(path)
+			}
+			for _, root := range []string{path, c.cfg.AppRoot} {
+				for _, name := range []string{"data", "logs"} {
+					b, err := os.ReadFile(filepath.Join(root, name, "demo.txt"))
+					if err != nil || string(b) != "original" {
+						t.Fatal(err)
+					}
+				}
+			}
+			if _, err := os.Stat(filepath.Join(path, "static", "h5", "index.html")); err != nil {
+				t.Fatal(err)
+			}
+			call("update-install", accepted, true)
+		})
+	}
+}
+
+func TestUpgradeRejectsUntrustedOrIncompletePackages(t *testing.T) {
+	const folder = "bambu-deck-windows-amd64"
+	c := fixtureController(t)
+	for _, extra := range []string{"../escape", "link", "data/config", "Logs/log.txt", "bambu-deck.exe", `windows\file`, ""} {
+		raw := fixturePackage(t, folder, extra)
+		sum := fmt.Sprintf("%x", sha256.Sum256(raw))
+		if extra == "" {
+			sum = strings.Repeat("f", 64)
+		}
+		p := filepath.Join(t.TempDir(), "fake.zip")
+		if err := os.WriteFile(p, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := prepareInstallation(c.cfg.AppRoot, p, updateOffer{Tag: "v3.1.0", Filename: folder + ".zip", Size: int64(len(raw)), digest: sum}); err == nil {
+			t.Fatal(extra)
+		}
+		entries, err := os.ReadDir(filepath.Dir(c.cfg.AppRoot))
+		if err != nil || len(entries) != 1 || entries[0].Name() != "old" {
+			t.Fatal("partial installation left behind", err)
+		}
+	}
+}
+
+func TestUpdateSourceErrors(t *testing.T) {
+	t.Setenv("BAMBU_DECK_UPDATE_URL", "")
+	for _, code := range []int{200, 403, 429, 500} {
+		u := updateSession{transport: releaseTransport(func(r *http.Request) (*http.Response, error) { return fakeResponse(code, []byte("not json")), nil })}
+		if _, err := u.check(t.Context(), true); err == nil {
+			t.Fatal(code)
+		}
+	}
+	u := updateSession{transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
+		return fakeResponse(200, []byte(`{"tag_name":"v4.0.0"}`)), nil
+	})}
+	t.Setenv("BAMBU_DECK_UPDATE_URL", "https://example.invalid/check")
+	offer, err := u.check(t.Context(), true)
+	if err != nil || !offer.Custom || !offer.Newer || offer.Problem == "" {
+		t.Fatal(offer, err)
+	}
+	u.offer = offer
+	if u.download(t.Context()) == nil {
+		t.Fatal("custom source should not install")
+	}
+	t.Setenv("BAMBU_DECK_UPDATE_URL", "http://example.invalid/check")
+	if _, err := u.check(t.Context(), true); err == nil {
+		t.Fatal("insecure source accepted")
+	}
+	for _, addr := range []string{"http://release-assets.githubusercontent.com/file", "https://other.invalid/file"} {
+		r := httptest.NewRequest("GET", addr, nil)
+		if releaseRedirect(r, nil) == nil {
+			t.Fatal(addr)
+		}
+	}
+	u.offer = updateOffer{Tag: "v4.0.0", Filename: "test.zip", Newer: true, Size: int64(len(`{"tag_name":"v4.0.0"}`)), digest: strings.Repeat("0", 64)}
+	if err := u.download(t.Context()); err == nil || u.archive != "" {
+		t.Fatal("bad checksum accepted")
+	}
+}

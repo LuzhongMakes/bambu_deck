@@ -8,6 +8,7 @@ require (
 	github.com/jlaffaye/ftp v0.2.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/wailsapp/wails/v3 v3.1.0
+	golang.org/x/mod v0.41.0
 	modernc.org/sqlite v1.54.0
 )
 

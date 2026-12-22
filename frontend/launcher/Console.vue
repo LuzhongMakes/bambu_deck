@@ -1,4 +1,5 @@
 <script setup>
+import ReleaseUpdate from './ReleaseUpdate.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { Connection, CopyDocument, Delete, FolderOpened, Link, Monitor, Refresh, SwitchButton, VideoPause, VideoPlay } from '@element-plus/icons-vue'
 
@@ -90,7 +91,7 @@ onUnmounted(()=>{disposed=true;clearTimeout(timer);clearTimeout(noticeTimer)})
     </div>
     <pre ref="output" tabindex="0"><span v-if="!lines.length">暂无日志</span>{{ lines.join('\n') }}</pre>
   </main>
-  <footer><span>v{{ state.Version || '...' }}</span><span v-if="state.Built">构建于 {{ new Date(state.Built).toLocaleString('zh-CN') }}</span><div class="space"></div><button @click="act('update')">检查更新</button></footer>
+  <footer><span>v{{ state.Version || '...' }}</span><span v-if="state.Built">构建于 {{ new Date(state.Built).toLocaleString('zh-CN') }}</span><div class="space"></div><ReleaseUpdate :request="request" :state="state" /></footer>
   <aside v-if="message" role="status" @click="message=''">{{ message }}</aside>
 </template>
 
