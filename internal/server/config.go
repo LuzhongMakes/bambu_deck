@@ -49,6 +49,11 @@ type Config struct {
 }
 
 func ConfigFromEnv() Config {
+	return ConfigFromRoot(AppRootFromEnv())
+}
+
+// AppRootFromEnv locates the installation without reading its configuration.
+func AppRootFromEnv() string {
 	root, err := os.Getwd()
 	if err != nil {
 		root = "."
@@ -72,6 +77,11 @@ func ConfigFromEnv() Config {
 	if absRoot, err := filepath.Abs(root); err == nil {
 		root = absRoot
 	}
+	return root
+}
+
+// ConfigFromRoot loads the settings of the chosen installation only.
+func ConfigFromRoot(root string) Config {
 	fileEnv := loadDataEnv(filepath.Join(root, "data", ".env"))
 	return Config{
 		Host:                           configValue(fileEnv, "BAMBU_DECK_HOST", "127.0.0.1"),

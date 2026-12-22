@@ -28,7 +28,18 @@ var panel embed.FS
 
 func init() { desktop = launch }
 func launch() error {
-	c := newController(server.ConfigFromEnv())
+	root := server.AppRootFromEnv()
+	if pickInstallFolder != nil && os.Getenv("BAMBU_DECK_APP_ROOT") == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		root = resolveMacInstall(root, exe, pickInstallFolder)
+		if root == "" {
+			return nil // User cancelled; never initialize a different database.
+		}
+	}
+	c := newController(server.ConfigFromRoot(root))
 	var updates updateSession
 	defer updates.close()
 	assets, err := fs.Sub(panel, "panel")
