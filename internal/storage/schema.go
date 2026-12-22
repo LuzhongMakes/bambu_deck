@@ -47,6 +47,9 @@ func (s Store) Initialize() error {
 }
 
 var schemaStatements = []string{
+	`CREATE TABLE IF NOT EXISTS printer_labels (
+  code TEXT PRIMARY KEY, owner INTEGER NOT NULL, serial TEXT NOT NULL, UNIQUE(owner, serial)
+ )`,
 	`CREATE TABLE IF NOT EXISTS webhook_config (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, endpoint TEXT NOT NULL, secret TEXT NOT NULL, completion INTEGER NOT NULL, faults INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS webhook_outbox (id TEXT PRIMARY KEY, kind TEXT NOT NULL, created TEXT NOT NULL, body TEXT NOT NULL, attempts INTEGER DEFAULT 0, due INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', result TEXT DEFAULT '')`,
 	`CREATE INDEX IF NOT EXISTS webhook_due ON webhook_outbox(state,due)`,

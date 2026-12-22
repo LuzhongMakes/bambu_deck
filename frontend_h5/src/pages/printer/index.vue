@@ -6,7 +6,8 @@ import StableImage from "../../components/StableImage.vue";
 import RealtimeMjpeg from "../../components/RealtimeMjpeg.vue";
 import { resolveApiUrl, supportsMjpeg } from "../../platform/runtime";
 import { colorMappingApi, dashboardApi, hmsApi, printerFrame, printerStream } from "../../services/farm";
-import { showError } from "../../services/http";
+import { tapCode } from "../../services/tap";
+import { request, showError } from "../../services/http";
 import { useDashboardStore } from "../../stores/dashboard";
 import type { Printer } from "../../types";
 
@@ -60,21 +61,65 @@ const displaySerial = computed(() => {
 
 type FanItem = NonNullable<Printer["fans"]>[number];
 
+const tag = ref("");
+const tagError = ref("");
+const previousGroup = dashboard.selectedGroup;
+let resolving = false;
+let mounted = true;
+async function loadTag() {
+  if (resolving || !tag.value) return;
+  resolving = true;
+  try {
+    const target = await request<{serial: string}>(`/api/printer-labels/${tag.value}`);
+    if (!mounted) return;
+    if (!target.serial || (serial.value && target.serial !== serial.value)) throw new Error("标签绑定已变化，请重新碰一碰或扫码");
+    // Ignore the saved dashboard filter for this page only. Do not persist a different group.
+    dashboard.selectedGroup = "__all__";
+    await dashboard.load(true);
+    if (!dashboard.printers.some(p => p.serial === target.serial)) throw new Error("找不到该设备，请检查当前账号");
+    serial.value = target.serial;
+    tagError.value = "";
+  } catch (e) {
+    tagError.value = e instanceof Error ? e.message : "无法读取设备标签";
+    videoVisible.value = false;
+    stopPolling();
+  } finally { resolving = false; }
+}
 onLoad(async (query) => {
+  if (query?.tag !== undefined) {
+    tag.value = tapCode(query.tag);
+    if (!tag.value) tagError.value = "设备标签格式无效";
+    return;
+  }
   serial.value = decodeURIComponent(String(query?.serial || ""));
   if (!dashboard.initialized) await dashboard.load().catch((error) => showError(error));
   if (!printer.value) uni.navigateBack();
 });
-onShow(() => {
+function startPolling() {
   stopPolling();
-  if (dashboard.initialized) dashboard.load(true).catch(() => undefined);
-  timer = setInterval(() => dashboard.load(true).catch(() => undefined), 4000);
-});
+  if (tag.value) {
+    void loadTag();
+    timer = setInterval(loadTag, 4000);
+  } else if (!tagError.value) {
+    if (dashboard.initialized) dashboard.load(true).catch(() => undefined);
+    timer = setInterval(() => dashboard.load(true).catch(() => undefined), 4000);
+  }
+}
+onShow(startPolling);
 onHide(() => { stopPolling(); videoVisible.value = false; });
-onBeforeUnmount(stopPolling);
+onBeforeUnmount(() => {
+  mounted = false;
+  stopPolling();
+  if (tag.value) dashboard.selectedGroup = previousGroup;
+});
 function stopPolling() { if (timer) clearInterval(timer); timer = null; }
 
 function back() {
+  if (tag.value || tagError.value) {
+    dashboard.selectedGroup = previousGroup;
+    uni.reLaunch({url:"/pages/home/index"});
+    return;
+  }
   uni.navigateBack({
     delta: 1,
     fail: () => {
@@ -108,6 +153,7 @@ function closeVideo() {
 function streamUrl() { return printer.value ? printerStream(printer.value) : ""; }
 
 async function refresh() {
+  if (tagError.value) return startPolling();
   if (!serial.value || busy.value) return;
   busy.value = "refresh";
   try { await dashboard.refreshPrinter(serial.value); }
@@ -326,7 +372,20 @@ async function saveHms() {
 <template>
   <view class="detail-page">
     <AppHeader :title="printer?.name || '打印机详情'" :subtitle="printer?.machine_group || '未分组'" back :busy="busy === 'refresh'" @back="back" @refresh="refresh" />
-    <view v-if="printer" class="detail-content">
+    <view v-if="tagError || (tag && !printer)" class="tap-card">
+      <text>{{ tagError || '正在核对设备标签…' }}</text>
+      <button v-if="tagError && tag" @tap="startPolling">重试</button>
+      <button @tap="back">返回群控</button>
+    </view>
+    <view v-else-if="printer" class="detail-content">
+      <view v-if="tag" class="tap-card">
+        <text>标签直达 · {{ printer.name }} · {{ printer.online ? printer.job?.status?.label || '在线' : '离线' }}</text>
+        <text v-if="!printer.online">设备离线，请先核对连接。</text>
+        <text v-else-if="printer.hms?.active">有 HMS 告警，操作前请先核对设备。</text>
+        <button v-else-if="canControlJob && paused" :disabled="!!busy" @tap="runCommand('resume')">继续当前打印</button>
+        <button v-else-if="canControlJob && hasCamera()" @tap="openVideo">查看摄像头</button>
+        <button v-else-if="!canControlJob" @tap="openFeature('cloud-history')">查看历史并再次打印</button>
+      </view>
       <view class="hero-frame">
         <view class="hero-media" @tap="openVideo"><StableImage :src="printerFrame(printer, dashboard.snapshotRevision[serial] || 0)" :alt="printer.name"><wd-icon name="camera-off" size="68rpx" /></StableImage><button v-if="hasCamera()" class="live-button"><wd-icon name="play-circle" size="30rpx" />{{ printer.connection?.source === 'cloud' ? '云端实时' : '实时' }}</button></view>
         <view class="hero-bottom">
@@ -440,6 +499,9 @@ async function saveHms() {
 </template>
 
 <style lang="scss" scoped>
+.tap-card { display:grid; gap:14rpx; margin:20rpx 0; padding:24rpx; border-radius:20rpx; background:#e2f3fa; color:#115576; font-size:26rpx; font-weight:700; overflow-wrap:anywhere; }
+.tap-card button { background:#146c94; color:white; font-size:26rpx; width:100%; }
+
 .detail-page { min-height: 100vh; }.detail-content { padding: 20rpx 24rpx 70rpx; }.hero-frame { position: relative; height: 390rpx; overflow: hidden; border: 1px solid #aebdca; border-radius: 28rpx; background: #1b2734; box-shadow: var(--farm-shadow); }.hero-media{position:absolute;inset:0}.live-button{position:absolute;top:17rpx;right:17rpx;height:58rpx;display:flex;align-items:center;gap:7rpx;margin:0;padding:0 16rpx;border:1px solid rgba(255,255,255,.7);border-radius:999rpx;background:rgba(12,27,40,.78);color:#fff;font-size:19rpx}.hero-bottom { position:absolute; right:0; bottom:0; left:0; display:flex; align-items:flex-end; justify-content:space-between; padding:64rpx 24rpx 22rpx; background:linear-gradient(transparent,rgba(9,17,27,.9)); color:#fff; pointer-events:none }.hero-bottom>view { display:flex; flex-direction:column; gap:7rpx; pointer-events:auto }.hero-state { font-size:30rpx; font-weight:800; }.hero-state.online::before { content:""; width:14rpx; height:14rpx; display:inline-block; margin-right:10rpx; border-radius:50%; background:#42c79a; }.hero-serial { font-size:21rpx; opacity:.78; }.hero-progress { font-size:43rpx; font-weight:850; }
 .job-panel,.control-panel,.material-panel,.speed-panel,.fan-panel,.axis-panel,.hms-panel { margin-top:20rpx; padding:24rpx; border:1px solid #bdc9d5; border-radius:24rpx; background:#fff; box-shadow:0 8rpx 22rpx rgba(27,50,72,.07); }.section-head { display:flex; align-items:center; justify-content:space-between; gap:16rpx; }.section-head>view { min-width:0; display:flex; flex-direction:column; gap:5rpx; }.section-head text { font-size:28rpx; font-weight:800; }.section-head small { overflow:hidden; color:#64748b; font-size:21rpx; text-overflow:ellipsis; white-space:nowrap; }.section-head>text { color:#52667a; font-size:22rpx; font-weight:650; }
 .device-config-row { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:13rpx; margin-top:16rpx; padding:16rpx 18rpx; border:1px solid #aebdca; border-radius:21rpx; background:#fff; box-shadow:0 7rpx 18rpx rgba(27,50,72,.06); }.device-config-row>view:first-child { display:flex; flex-direction:column; gap:2rpx; }.device-config-row>view:first-child small { color:#768695; font-size:17rpx; }.device-config-row>view:first-child text { font-size:22rpx; font-weight:800; }.config-pills { min-width:0; display:flex; justify-content:flex-end; gap:8rpx; }.config-pills text { max-width:210rpx; display:flex; align-items:center; gap:6rpx; overflow:hidden; padding:8rpx 12rpx; border:1px solid #9cbac9; border-radius:999rpx; background:#e6f2f7; color:#225b71; font-size:18rpx; text-overflow:ellipsis; white-space:nowrap; }.config-pills text.bed { border-color:#d4b76c; background:#fff4d8; color:#745714; }

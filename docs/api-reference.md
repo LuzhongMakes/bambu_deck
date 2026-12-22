@@ -214,6 +214,13 @@ curl -b cookies.txt \
 __external_spool__
 ```
 
+### 设备标签
+
+- `GET /t/{code}` 只做 303 跳转至固定 H5 路由，不查设备、不接受自定义跳转或操作参数。随机编号为 22 位 URL 安全字符。
+- `GET /api/printer-labels` 返回当前账号的设备标签 `items`（`serial,name,group,code,detached`）。未贴标时 `code` 为空；已移除的设备标签可作废或换绑。
+- `POST /api/printer-labels` 需要 JSON。创建：`{"action":"create","serials":["DEMO-A","DEMO-B"]}`，一次 1–100 台，冲突整批回滚。换绑：`{"action":"move","code":"…","previous":"DEMO-A","serials":["DEMO-C"]}`。作废使用 `action:revoke`、原编号和 `previous`，省略 `serials`。冲突返回 409。
+- `GET /api/printer-labels/{code}` 仅返回当前可见的目标 `serial`，不可用时 404。三个 API 均沿用系统登录和当前设备范围；标签不授予设备控制权。
+
 ### 批量打印
 
 | Method | Path | 请求/参数 | 说明 |

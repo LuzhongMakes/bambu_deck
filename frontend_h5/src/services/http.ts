@@ -25,9 +25,10 @@ function handleUnauthorized(path: string, status: number) {
   if (status !== 401 || path.startsWith("/api/auth/")) return;
   if (redirectingToLogin) return;
   redirectingToLogin = true;
+  const tag = /^\/api\/printer-labels\/([\w-]{22})$/.exec(path)?.[1];
   setTimeout(() => {
     uni.reLaunch({
-      url: "/pages/login/index",
+      url: tag ? `/pages/login/index?tag=${tag}` : "/pages/login/index",
       complete: () => { redirectingToLogin = false; }
     });
   }, 0);

@@ -12,7 +12,7 @@ Bambu Deck 是独立的个人学习项目，与拓竹科技、Bambu Lab、OrcaSl
 | 范围 | 组件示例 | 版本依据 |
 | --- | --- | --- |
 | Go 服务 | Go 标准库、Eclipse Paho MQTT、jlaffaye/ftp、modernc.org/sqlite 及间接依赖 | go.mod、go.sum |
-| Web | Vue、Element Plus、Three.js、fflate、gcode-parser | frontend/package-lock.json |
+| Web | Vue、Element Plus、Three.js、fflate、gcode-parser、qrcode-terminal（vendor/QRCode，Copyright © 2009 Kazuhiko Arase，MIT） | frontend/package-lock.json |
 | H5 | uni-app、Vue、Pinia、wot-design-uni | frontend_h5/package-lock.json |
 | 可选切片 | Python 标准库，外部 Bambu Studio CLI | slicer/ |
 

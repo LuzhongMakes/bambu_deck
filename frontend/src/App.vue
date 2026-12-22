@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PrinterLabels from "./components/PrinterLabels.vue";
 import DispatchQueue from "./components/DispatchQueue.vue";
 import { schedule, type QueueResponse } from "./dispatchQueue";
 import { historyGroups, interruptDispatch, newDispatch, paceChoices, streamDispatch, updateDispatch, type DispatchTarget } from "./batchDispatch";
@@ -1047,6 +1048,7 @@ const batchPaced = ref(true);
 const batchSeconds = ref("60");
 const batchGrouped = ref(false);
 const batchBackground = ref(false);
+const labelsVisible = ref(false);
 const queueVisible = ref(false);
 const queueFocus = ref(0);
 const batchPlan = computed(() => schedule(pendingBatchPrinters.value, batchPaced.value, batchSeconds.value,
@@ -8337,6 +8339,7 @@ watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
             <el-button :icon="Refresh" :loading="loadingPrinters" @click="loadPrinters">刷新显示</el-button>
             <el-button type="primary" plain :icon="RefreshRight" @click="refreshAllPrinters">后台同步</el-button>
             <el-button plain :icon="Operation" @click="openOrderDialog">编辑排序</el-button>
+            <el-button @click="labelsVisible = true">设备标签 · NFC</el-button>
           </div>
         </div>
 
@@ -11064,6 +11067,9 @@ watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
     </el-dialog>
 
 
+    <el-dialog v-model="labelsVisible" title="设备标签 · NFC 与二维码" width="min(1000px, 96vw)" top="5vh" destroy-on-close>
+      <PrinterLabels v-if="labelsVisible" :request="fetchJson" />
+    </el-dialog>
     <el-drawer v-model="queueVisible" size="min(510px, 96vw)" title="后台下发队列" destroy-on-close>
       <DispatchQueue v-if="queueVisible" :focus="queueFocus" :load="loadQueue" :cancel="cancelQueued" />
     </el-drawer>

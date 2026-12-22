@@ -5,6 +5,9 @@ import { useAuthStore } from "../../stores/auth";
 import { apiBaseUrl, runtimePlatform, saveApiBaseUrl } from "../../platform/runtime";
 import { showError } from "../../services/http";
 
+import { afterLogin, tapCode } from "../../services/tap";
+
+const tag = ref("");
 const auth = useAuthStore();
 const username = ref("");
 const password = ref("");
@@ -13,9 +16,10 @@ const showSettings = ref(runtimePlatform() !== "h5");
 const apiBase = ref(apiBaseUrl());
 const platformLabel = computed(() => ({ h5: "H5", "mp-weixin": "微信小程序", app: "App", other: "跨端" })[runtimePlatform()]);
 
-onLoad(async () => {
+onLoad(async (query) => {
+  tag.value = tapCode(query?.tag);
   try {
-    if (await auth.check()) uni.reLaunch({ url: "/pages/home/index" });
+    if (await auth.check()) uni.reLaunch({ url: afterLogin(tag.value) });
   } catch {
     // Login remains available when the backend has not been configured yet.
   }
@@ -30,7 +34,7 @@ async function submit() {
   submitting.value = true;
   try {
     await auth.login(username.value.trim(), password.value);
-    uni.reLaunch({ url: "/pages/home/index" });
+    uni.reLaunch({ url: afterLogin(tag.value) });
   } catch (error) {
     showError(error, "登录失败");
   } finally {
@@ -49,7 +53,7 @@ async function submit() {
 
     <view class="login-panel">
       <view class="panel-head">
-        <text>系统登录</text>
+        <text>{{ tag ? "登录后查看标签设备" : "系统登录" }}</text>
         <span>会话有效期 1 天</span>
       </view>
       <label class="form-field">
