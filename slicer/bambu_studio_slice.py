@@ -492,7 +492,7 @@ def _is_non_target_plate_metadata(filename: str, plate: str) -> bool:
 def _is_plate_preview_metadata(filename: str) -> bool:
     return bool(
         re.match(
-            r"^Metadata/(?:plate|plate_no_light|top|pick)_\d+\.(?:png|jpg|jpeg)$",
+            r"^Metadata/(?:plate|plate_no_light|top|pick)_\d+(?:_small)?\.(?:png|jpg|jpeg)$",
             filename,
             re.IGNORECASE,
         )
@@ -898,11 +898,11 @@ def _package_gcode_3mf(args: argparse.Namespace) -> Optional[dict[str, object]]:
     if args.slice in (None, "", "0"):
         raise ValueError("--package-gcode-3mf requires slicing one plate, for example --slice 1")
 
-    plate = str(args.slice)
+    plate = str(args.package_plate or args.slice)
     template_path = _select_packaging_template(args, plate)
     template_quality: dict[str, object] = {"synthetic": True}
 
-    gcode_path = _find_gcode_file(args.output_dir, plate)
+    gcode_path = _find_gcode_file(args.output_dir, str(args.slice))
     if gcode_path is None:
         raise FileNotFoundError(f"No sliced .gcode file was found in {args.output_dir}")
 
@@ -1452,6 +1452,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Input model/project file. Repeat for multiple files.",
     )
     parser.add_argument("--output-dir", required=True, type=Path, help="Directory for generated files.")
+    parser.add_argument("--package-plate", type=int, help="Original workspace plate number for a single-bed export.")
     parser.add_argument("--slice", default="0", help="Plate to slice: 0 for all plates, or plate index.")
     parser.add_argument("--export-3mf", help="Export project as a 3MF file name/path.")
     parser.add_argument("--export-png", help="Export plate png: 0 for all plates, or plate index.")
@@ -1501,15 +1502,35 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _slice_failure(output_dir: Path, plate: str, exit_code: int) -> str:
+    try:
+        result = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        result = None
+    if not isinstance(result, dict):
+        result = {}
+    code = result.get("return_code", exit_code)
+    message = str(result.get("error_string") or "请查看切片日志").strip()
+    for item in result.get("sliced_plates") or []:
+        if isinstance(item, dict) and item.get("warning_message"):
+            message = str(item["warning_message"]).strip()
+            break
+    if str(code) == "-50":
+        message = "打印盘为空或没有完整位于打印范围内的模型，请检查模型位置和打印机预设"
+    return f"第 {plate} 盘切片失败（Bambu Studio {code}）：{message}"
+
+
 def main(argv: list[str]) -> int:
     temp_dir: Optional[tempfile.TemporaryDirectory[str]] = None
     try:
         args = parse_args(argv)
+        if args.package_plate is not None and (args.package_plate < 1 or args.slice != "1" or not args.package_gcode_3mf):
+            raise ValueError("--package-plate requires a positive plate number, --slice 1 and --package-gcode-3mf")
         if not args.inputs and not args.assemble_list:
             raise ValueError("At least one --input or --assemble-list is required.")
         args.output_dir = args.output_dir.expanduser()
         args.output_dir.mkdir(parents=True, exist_ok=True)
-        temp_dir = tempfile.TemporaryDirectory(prefix="bambu_studio_slice_", dir="/private/tmp")
+        temp_dir = tempfile.TemporaryDirectory(prefix="bambu_studio_slice_", dir="/private/tmp" if sys.platform == "darwin" else None)
         work_dir = Path(temp_dir.name)
 
         args.inputs = list(args.inputs or [])
@@ -1609,6 +1630,8 @@ def main(argv: list[str]) -> int:
             "packaged_gcode_3mf": packaged,
             "compatibility_warnings": compatibility_warnings,
         }
+        if completed.returncode != 0:
+            result["error"] = _slice_failure(args.output_dir, str(args.package_plate or args.slice), completed.returncode)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if completed.returncode == 0 else completed.returncode
     except Exception as exc:

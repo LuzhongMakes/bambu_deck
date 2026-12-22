@@ -211,15 +211,16 @@ def _needs_mesh_transform(instance: dict[str, Any]) -> bool:
 def _rotate_point(point: tuple[float, float, float], rotation: list[float]) -> tuple[float, float, float]:
     x, y, z = point
     rx, ry, rz = [math.radians(value) for value in rotation]
-    if abs(rx) > 1e-12:
-        cos_v, sin_v = math.cos(rx), math.sin(rx)
-        y, z = y * cos_v - z * sin_v, y * sin_v + z * cos_v
-    if abs(ry) > 1e-12:
-        cos_v, sin_v = math.cos(ry), math.sin(ry)
-        x, z = x * cos_v + z * sin_v, -x * sin_v + z * cos_v
+    # THREE.Euler(..., "XYZ") applies the Z axis first to a point.
     if abs(rz) > 1e-12:
         cos_v, sin_v = math.cos(rz), math.sin(rz)
         x, y = x * cos_v - y * sin_v, x * sin_v + y * cos_v
+    if abs(ry) > 1e-12:
+        cos_v, sin_v = math.cos(ry), math.sin(ry)
+        x, z = x * cos_v + z * sin_v, -x * sin_v + z * cos_v
+    if abs(rx) > 1e-12:
+        cos_v, sin_v = math.cos(rx), math.sin(rx)
+        y, z = y * cos_v - z * sin_v, y * sin_v + z * cos_v
     return x, y, z
 
 
@@ -515,24 +516,18 @@ def _prepare_3mf_model_settings(
     root = ET.fromstring(raw) if raw else ET.Element("config")
     target_index = _target_plate_index(target_plate)
     plates = [child for child in list(root) if _xml_local_name(child.tag) == "plate"]
-    plate_by_index: dict[int, ET.Element] = {}
-    for fallback_index, plate in enumerate(plates, start=1):
-        metadata = _xml_metadata(plate)
-        try:
-            index = int(metadata.get("plater_id") or fallback_index)
-        except ValueError:
-            index = fallback_index
-        plate_by_index[index] = plate
-    for index in range(1, target_index + 1):
-        if index in plate_by_index:
-            continue
-        plate = ET.Element("plate")
-        _set_xml_metadata(plate, "plater_id", str(index))
-        _set_xml_metadata(plate, "plater_name", "")
-        assemble_node = _xml_child(root, "assemble")
-        root.insert(list(root).index(assemble_node) if assemble_node is not None else len(root), plate)
-        plate_by_index[index] = plate
-    target_node = plate_by_index[target_index]
+    # Geometry was translated to bed-local coordinates. Keep just one local
+    # plate, even for a new workspace plate not present in the source 3MF.
+    target_node = None
+    for index, plate in enumerate(plates, start=1):
+        if _xml_metadata(plate).get("plater_id", str(index)) == str(target_index):
+            target_node = plate
+        root.remove(plate)
+    if target_node is None:
+        target_node = ET.Element("plate")
+    _set_xml_metadata(target_node, "plater_id", "1")
+    assemble_node = _xml_child(root, "assemble")
+    root.insert(list(root).index(assemble_node) if assemble_node is not None else len(root), target_node)
     target_manifest_plate = _target_plate(manifest, target_plate)
     _set_xml_metadata(target_node, "plater_name", str(target_manifest_plate.get("name") or ""))
     bed_type = str(target_manifest_plate.get("bed_type") or "").strip()
@@ -540,7 +535,7 @@ def _prepare_3mf_model_settings(
         _set_xml_metadata(target_node, "bed_type", bed_type)
 
     existing_instances: list[tuple[ET.Element, ET.Element, dict[str, str]]] = []
-    for plate in plate_by_index.values():
+    for plate in plates:
         for child in list(plate):
             if _xml_local_name(child.tag) == "model_instance":
                 existing_instances.append((plate, child, _xml_metadata(child)))
@@ -607,6 +602,50 @@ def _prepare_3mf_model_settings(
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
+def _object_vertices(archive, root, object_id, path="3D/3dmodel.model", parents=()):
+    """Yield object-local vertices, including nested production-extension components."""
+    key = (path, object_id)
+    if key in parents or len(parents) >= 32:
+        raise ValueError("3MF 组件引用循环或嵌套过深")
+    obj = next((node for node in root.findall("./{*}resources/{*}object") if node.get("id") == object_id), None)
+    if obj is None:
+        raise ValueError(f"3MF 找不到对象 {object_id}")
+    for vertex in obj.iterfind("./{*}mesh/{*}vertices/{*}vertex"):
+        yield float(vertex.attrib["x"]), float(vertex.attrib["y"]), float(vertex.attrib["z"])
+    for child in obj.iterfind("./{*}components/{*}component"):
+        child_path = child.get(f"{{{THREE_MF_PRODUCTION_NS}}}path", path).lstrip("/")
+        child_root = root if child_path == path else ET.fromstring(archive.read(child_path))
+        matrix = _matrix_values(child.get("transform"))
+        for point in _object_vertices(archive, child_root, child.get("objectid"), child_path, parents + (key,)):
+            yield _apply_matrix(point, matrix)
+
+
+def _apply_matrix(point, matrix):
+    x, y, z = point
+    return tuple(x * matrix[i] + y * matrix[3 + i] + z * matrix[6 + i] + matrix[9 + i] for i in range(3))
+
+
+def _place_transformed_object(vertices, source, matrix, instance):
+    # The preview rotates a bottom-centred wrapper, not the 3MF build origin.
+    # A rotated bounding box can touch the bed while the mesh itself floats.
+    low, high = [math.inf] * 3, [-math.inf] * 3
+    bottom = math.inf
+    for point in vertices:
+        original = _apply_matrix(point, source)
+        for i, value in enumerate(original):
+            low[i] = min(low[i], value)
+            high[i] = max(high[i], value)
+        bottom = min(bottom, _apply_matrix(point, matrix)[2])
+    if not math.isfinite(bottom):
+        raise ValueError("3MF 对象缺少有效的网格顶点")
+    pivot = [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, low[2]]
+    offset = [source[9 + i] - pivot[i] for i in range(3)]
+    rotated = _transform_point(tuple(offset), *_transform_lists(instance))
+    matrix[9] += rotated[0]
+    matrix[10] += rotated[1]
+    matrix[11] -= bottom
+
+
 def _rewrite_3mf_project(
     source: Path,
     target: Path,
@@ -640,13 +679,18 @@ def _rewrite_3mf_project(
             build_item = build_items[build_index]
             delta = _instance_position_delta(manifest, instance, build_item.attrib.get("transform"))
             matrix = _updated_3mf_matrix(build_item.attrib.get("transform"), instance, delta)
+            object_id = str(build_item.get("objectid") or build_item.get("object_id") or "")
+            if _needs_mesh_transform(instance):
+                source_matrix = _matrix_values(build_item.get("transform"))
+                _place_transformed_object(_object_vertices(archive, root, object_id), source_matrix, matrix, instance)
+                delta = [matrix[9 + i] - source_matrix[9 + i] for i in range(3)]
             build_item.set("transform", _matrix_text(matrix))
             selected.append(
                 {
                     "id": str(record["id"]),
                     "instance": instance,
                     "build_index": build_index,
-                    "object_id": str(build_item.attrib.get("objectid") or build_item.attrib.get("object_id") or ""),
+                    "object_id": object_id,
                     "source_instance_id": str(instance.get("source_instance_id") or ""),
                     "delta": delta,
                     "matrix": matrix,
@@ -939,8 +983,9 @@ def _run_real_slice(args: argparse.Namespace, manifest: dict[str, Any], plate_in
         str(Path(__file__).resolve().parent / "bambu_studio_slice.py"),
         "--output-dir",
         str(args.job_dir / "slice"),
-        "--slice",
-        str(plate_index),
+        # Both the rewritten 3MF and the mesh assemble-list contain one bed.
+        "--slice", "1",
+        "--package-plate", str(plate_index),
         "--package-gcode-3mf",
         str(output_path),
     ]
@@ -986,6 +1031,13 @@ def _run_real_slice(args: argparse.Namespace, manifest: dict[str, Any], plate_in
         payload["stderr"] = completed.stderr
     if completed.returncode != 0:
         payload["ok"] = False
+        if not payload.get("error"):
+            try:
+                detail = json.loads(completed.stderr or "{}")
+            except ValueError:
+                detail = None
+            if isinstance(detail, dict) and detail.get("error"):
+                payload["error"] = str(detail["error"])
     payload["slice_options"] = options
     payload["presets"] = presets
     payload["selected_instances"] = selected_instance_ids

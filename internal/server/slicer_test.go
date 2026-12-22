@@ -5,6 +5,7 @@ import (
 	farmstorage "bambu-deck-go/internal/storage"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -612,4 +613,23 @@ func presetItemsByNameForTest(items []map[string]any) map[string]map[string]any 
 		result[stringValue(item["name"])] = item
 	}
 	return result
+}
+
+func TestSlicerPlatePosition(t *testing.T) {
+	for _, tc := range []struct {
+		plate, count       int
+		x, y, wantX, wantY float64
+	}{
+		{1, 2, 250, 0, 250, 0}, // never wrap an out-of-bounds first plate
+		{2, 2, 306.5, 5, -0.7, 5},
+		{2, 2, 40, 5, 40, 5}, // already local
+		{3, 4, 10, -230, 10, 10},
+		{5, 5, 317.2, -240, 10, 0},
+		{2, 2, 150, 5, 150, 5}, // gap between beds
+	} {
+		x, y := slicerPlatePosition(tc.x, tc.y, 256, 200, tc.plate, tc.count)
+		if math.Abs(x-tc.wantX) > 1e-6 || math.Abs(y-tc.wantY) > 1e-6 {
+			t.Errorf("%+v: got %v, %v", tc, x, y)
+		}
+	}
 }

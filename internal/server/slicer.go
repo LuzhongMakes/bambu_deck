@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -655,7 +656,7 @@ func (s *Server) handleCreateSlicerJob(w http.ResponseWriter, r *http.Request) {
 		resultPath := filepath.Join(jobRoot, "result.json")
 		_ = os.WriteFile(resultPath, mustJSONBytes(result), 0o600)
 		job, _ = s.store.FinishSlicerJob(int64Value(job["id"]), "failed", 0, resultPath, "", err.Error())
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "runtime": "go", "job": job, "result": result})
+		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "runtime": "go", "job": job, "result": result, "error": err.Error()})
 		return
 	}
 	defer release()
@@ -665,7 +666,7 @@ func (s *Server) handleCreateSlicerJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if stringValue(job["status"]) == "cancelled" {
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "runtime": "go", "job": job, "result": map[string]any{"ok": false, "runtime": "go", "error": "用户取消"}})
+		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "runtime": "go", "job": job, "error": "用户取消", "result": map[string]any{"ok": false, "runtime": "go", "error": "用户取消"}})
 		return
 	}
 	manifest := s.readLatestSlicerDraftManifest(draft)
@@ -729,7 +730,11 @@ func (s *Server) handleCreateSlicerJob(w http.ResponseWriter, r *http.Request) {
 			_ = os.RemoveAll(filepath.Join(s.cfg.AppRoot, "data", "slicer", "jobs", fmt.Sprint(staleJob["id"])))
 		}
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{"ok": status == "succeeded", "runtime": "go", "job": job, "result": result})
+	response := map[string]any{"ok": status == "succeeded", "runtime": "go", "job": job, "result": result}
+	if errorMessage != "" {
+		response["error"] = errorMessage
+	}
+	s.writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleSlicerJobDetail(w http.ResponseWriter, r *http.Request) {
@@ -1754,6 +1759,21 @@ func read3MFBuildItems(files []*zip.File, names map[string]bool) []map[string]an
 	return result
 }
 
+// Bambu Studio spaces plates on a square grid with a 20% gap. Some exporters
+// already write local coordinates; only translate points on the expected bed.
+func slicerPlatePosition(x, y, width, depth float64, plate, count int) (float64, float64) {
+	if plate <= 1 || plate > count || width <= 0 || depth <= 0 {
+		return x, y
+	}
+	cols := int(math.Ceil(math.Sqrt(float64(count))))
+	localX := x - float64((plate-1)%cols)*width*1.2
+	localY := y + float64((plate-1)/cols)*depth*1.2
+	if math.Abs(localX) <= width/2 && math.Abs(localY) <= depth/2 {
+		return localX, localY
+	}
+	return x, y
+}
+
 func readBambu3MFMetadata(files []*zip.File, names map[string]bool, buildVolume map[string]any) map[string]any {
 	result := map[string]any{"plates": []any{}, "objects": []any{}, "project_instances": []any{}}
 	if !names["Metadata/model_settings.config"] {
@@ -1811,6 +1831,8 @@ func readBambu3MFMetadata(files []*zip.File, names map[string]bool, buildVolume 
 	if len(center) > 1 {
 		centerY, _ = float64FromAny(center[1])
 	}
+	width, _ := float64FromAny(buildVolume["width"])
+	depth, _ := float64FromAny(buildVolume["depth"])
 	for fallbackIndex, plate := range rawPlates {
 		meta := mapValue(plate["metadata"])
 		index := positiveIntAny(meta["plater_id"], fallbackIndex+1)
@@ -1850,6 +1872,7 @@ func readBambu3MFMetadata(files []*zip.File, names map[string]bool, buildVolume 
 			if len(sourcePosition) > 1 {
 				sourceY, _ = float64FromAny(sourcePosition[1])
 			}
+			localX, localY := slicerPlatePosition(sourceX-centerX, sourceY-centerY, width, depth, index, len(rawPlates))
 			projectInstances = append(projectInstances, map[string]any{
 				"source_plate_id":         plateID,
 				"source_plate_index":      index,
@@ -1862,7 +1885,7 @@ func readBambu3MFMetadata(files []*zip.File, names map[string]bool, buildVolume 
 				"source_transform":        sourceTransform,
 				"assemble_transform":      assembleTransform,
 				"transform": map[string]any{
-					"position": []any{sourceX - centerX, sourceY - centerY, 0},
+					"position": []any{localX, localY, 0},
 					"rotation": []any{0, 0, 0}, "scale": []any{1, 1, 1},
 				},
 			})
