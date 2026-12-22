@@ -9,6 +9,11 @@ const output = ref(null), lines = ref([]), paused = ref(false)
 const running = computed(() => state.value.State === 'running')
 const pending = computed(() => busy.value || ['starting','stopping'].includes(state.value.State))
 const changed = computed(() => form.value && (form.value.Mode !== state.value.Network.Mode || form.value.Port !== state.value.Network.Port))
+function submitNetwork() {
+  if (!form.value || pending.value) return
+  if (changed.value) return act('apply', { ...form.value })
+  if (!running.value) return act('start')
+}
 const elapsed = computed(() => {
   const t = state.value.Uptime || 0
   return [Math.floor(t/3600), Math.floor(t/60)%60, t%60].map(n=>String(n).padStart(2,'0')).join(':')
@@ -65,15 +70,16 @@ onUnmounted(()=>{disposed=true;clearTimeout(timer);clearTimeout(noticeTimer)})
     <section class="summary">
       <div class="space">
         <div class="row"><b :class="state.State">{{ status[state.State] || '连接中' }}</b><span v-if="running" class="time">{{ elapsed }}</span></div>
-        <div class="address">{{ state.Address ? `http://${state.Address}/ui` : '本地管理服务' }}</div>
+        <div class="address">{{ running && state.Address ? `http://${state.Address}/ui` : '本地管理服务' }}</div>
       </div>
       <button v-if="running" class="stop" :disabled="pending" @click="act('stop')"><SwitchButton/>停止</button>
-      <button v-else :disabled="pending || !form" class="green" @click="act('start')"><VideoPlay/>启动服务</button>
-      <button :disabled="pending || !running" @click="act('restart')"><Refresh/>重启</button>
+      <button v-else type="submit" form="network" :disabled="pending || !form" class="green"><VideoPlay/>启动服务</button>
+      <button v-if="running && changed" type="submit" form="network" :disabled="pending"><Refresh/>应用并重启</button>
+      <button v-else-if="running" :disabled="pending" @click="act('restart')"><Refresh/>重启</button>
       <button class="green" :disabled="pending || !running" @click="act('open')"><Link/>打开管理页面</button>
     </section>
     <p v-if="fault || state.Error" role="alert">{{ fault || state.Error }}</p>
-    <form v-if="form" @submit.prevent="act('apply',form)">
+    <form v-if="form" id="network" @submit.prevent="submitNetwork">
       访问范围
       <div class="segment">
         <button type="button" :aria-pressed="form.Mode==='local'" @click="form.Mode='local'"><Monitor/>仅本机</button>
@@ -81,7 +87,7 @@ onUnmounted(()=>{disposed=true;clearTimeout(timer);clearTimeout(noticeTimer)})
       </div>
       <label>端口 <input v-model.number="form.Port" type="number" required min="1" max="65535"/></label>
       <div class="space"></div>
-      <button :disabled="!changed || pending">{{ running ? '应用并重启' : '应用并启动' }}</button>
+      <small v-if="changed" role="status">{{ running ? '重启后生效' : '启动时自动保存并应用' }}</small>
     </form>
     <div class="row tools">
       <strong>运行日志</strong><small v-if="paused">已暂停显示</small><div class="space"></div>
