@@ -132,7 +132,7 @@ func source(work string) {
 	screenshotFiles()
 	files := append([]string{".gitignore", ".gitattributes", "AGENTS.md", "CONTRIBUTING.md", "go.mod", "go.sum", "static/favicon.png"}, documents...)
 	files = append(files, helpers...)
-	files = append(files, localBuilder, "tools/extensions/main_test.go")
+	files = append(files, localBuilder, "tools/extensions/main_test.go", "slicer/test_slicer_worker.py")
 	allowed := regexp.MustCompile("[.](go|md|ts|mjs|js|json|html|css|scss|vue|png|svg|plist)$")
 	for _, dir := range []string{"cmd", "internal", "tools/release", "frontend", "frontend_h5", "docs"} {
 		walk(dir, func(p string) {

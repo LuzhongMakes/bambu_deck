@@ -54,7 +54,7 @@ func newController(cfg server.Config) *controller {
 	if cfg.Host != "127.0.0.1" && cfg.Host != "localhost" {
 		settings.Mode = "lan"
 	}
-	c := &controller{cfg: cfg, view: snapshot{Network: settings, State: "stopped", Version: releaseVersion, Built: buildTime}}
+	c := &controller{cfg: cfg, view: snapshot{Network: settings, State: "stopped", Version: releaseVersion + "-rc.2", Built: buildTime}}
 	if b, e := os.ReadFile(c.path()); e == nil {
 		var n network
 		if json.Unmarshal(b, &n) == nil && n.valid() {
