@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"bambu-deck-go/internal/hms"
 	"golang.org/x/mod/semver"
 )
 
@@ -136,7 +137,7 @@ func source(work string) {
 	files = append(files, helpers...)
 	files = append(files, localBuilder, "tools/extensions/main_test.go", "slicer/test_slicer_worker.py")
 	allowed := regexp.MustCompile("[.](go|md|ts|mjs|js|json|html|css|scss|vue|png|svg|plist)$")
-	for _, dir := range []string{"cmd", "internal", "tools/release", "frontend", "frontend_h5", "docs"} {
+	for _, dir := range []string{"cmd", "internal", "tools/release", "frontend", "frontend_h5", "docs", "hms"} {
 		walk(dir, func(p string) {
 			if allowed.MatchString(p) && !strings.HasPrefix(filepath.ToSlash(p), "cmd/bambu-deck/panel/") && !strings.HasPrefix(filepath.Base(p), ".") {
 				files = append(files, p)
@@ -178,7 +179,7 @@ func build(work, target, arch, version string) {
 	if target == "darwin" {
 		run(".", nil, "codesign", "--force", "--sign", "-", filepath.Join(root, "BambuDeckLauncher.app"))
 	}
-	for _, p := range append(append([]string{"static/favicon.png", localBuilder, "docs/local-extensions.md"}, documents...), helpers...) {
+	for _, p := range append(append([]string{"static/favicon.png", localBuilder, "docs/local-extensions.md", "docs/hms.md", hms.SourcePath}, documents...), helpers...) {
 		write(filepath.Join(root, p), read(p))
 	}
 	assets := regexp.MustCompile("[.](js|css|html|svg|woff2?|ttf|png|jpg|webp|ico)$")
@@ -197,7 +198,7 @@ func build(work, target, arch, version string) {
 	// Include the README's local references in the desktop archives.
 	for _, p := range []string{
 		"CONTRIBUTING.md", "docs/README.md", "docs/api-reference.md", "docs/releasing.md",
-		"docs/webhook.md",
+		"docs/webhook.md", "docs/hms.md",
 		"docs/mcp/README.md", "docs/mcp/state.md", "docs/mcp/tools.md", "docs/mcp/execution.md",
 	} {
 		write(filepath.Join(root, p), read(p))
@@ -210,6 +211,23 @@ func build(work, target, arch, version string) {
 	walk(root, func(p string) { files = append(files, p) })
 	archive(work, name, files, root)
 }
+
+func publishHMSManifest(version string) {
+	data := read(hms.SourcePath)
+	manifest, err := hms.Parse(data)
+	if err != nil {
+		log.Fatalf("%s: %v", hms.SourcePath, err)
+	}
+	if version != "" && manifest.Version != "v"+strings.TrimPrefix(version, "v") {
+		log.Fatalf("%s 版本 %s 与发布版本 v%s 不一致", hms.SourcePath, manifest.Version, strings.TrimPrefix(version, "v"))
+	}
+	target := filepath.Join("release", hms.AssetName)
+	write(target, data)
+	sum := sha256.Sum256(data)
+	write(target+".sha256", []byte(fmt.Sprintf("%x  %s\n", sum, hms.AssetName)))
+	log.Print(target)
+}
+
 func main() {
 	ui := flag.Bool("ui-only", false, "build Web and H5 only")
 	src := flag.Bool("source-only", false, "create clean source archive only")
@@ -243,6 +261,7 @@ func main() {
 	run("frontend", nil, "npm", "run", "build:launcher")
 	write("cmd/bambu-deck/panel/favicon.png", read("static/favicon.png"))
 	source(work)
+	publishHMSManifest(version)
 	if runtime.GOOS == "darwin" {
 		// Ship both Apple Silicon and Intel launchers regardless of the build host.
 		build(work, "darwin", "arm64", version)

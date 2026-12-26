@@ -130,7 +130,7 @@ func mcpProject(p map[string]any, keys ...string) map[string]any {
 	return out
 }
 func (s *Server) mcpFleet(args mcpFleetArgs, detail bool) (map[string]any, error) {
-	d, err := s.store.Dashboard("__all__")
+	d, err := s.dashboard("__all__")
 	if err != nil {
 		return nil, errors.New("无法读取群控缓存")
 	}

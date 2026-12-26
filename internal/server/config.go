@@ -46,6 +46,9 @@ type Config struct {
 	CloudPrintPluginPath           string
 	CloudPrintConfigDir            string
 	CloudPrintCertDir              string
+	HMSUpdateEnabled               bool
+	HMSReleaseAPIURL               string
+	HMSDownloadBaseURL             string
 }
 
 func ConfigFromEnv() Config {
@@ -120,6 +123,9 @@ func ConfigFromRoot(root string) Config {
 		CloudPrintPluginPath:           configValue(fileEnv, "CLOUD_PRINT_PLUGIN_PATH", ""),
 		CloudPrintConfigDir:            configValue(fileEnv, "CLOUD_PRINT_CONFIG_DIR", ""),
 		CloudPrintCertDir:              configValue(fileEnv, "CLOUD_PRINT_CERT_DIR", ""),
+		HMSUpdateEnabled:               configBool(fileEnv, "HMS_UPDATE_ENABLED", true),
+		HMSReleaseAPIURL:               configValue(fileEnv, "HMS_RELEASE_API_URL", defaultHMSReleaseAPIURL),
+		HMSDownloadBaseURL:             configValue(fileEnv, "HMS_DOWNLOAD_BASE_URL", defaultHMSDownloadBaseURL),
 	}
 }
 

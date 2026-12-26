@@ -70,6 +70,10 @@ type Server struct {
 	cloudTaskInFlight      map[int64]bool
 	initializationErr      error
 	aiDetectionMu          sync.Mutex
+	hmsUpdateMu            sync.Mutex
+	hmsUpdateInFlight      bool
+	hmsUnknownRequested    map[string]bool
+	hmsHTTPClient          *http.Client
 }
 
 type elementAssetManifest struct {
@@ -108,6 +112,7 @@ func New(cfg Config) *Server {
 		server.initializationErr = server.store.Initialize()
 		if server.initializationErr == nil {
 			server.pruneAllSlicerJobHistory()
+			server.importBundledHMSMappings()
 		}
 	}
 	return server
@@ -143,6 +148,8 @@ func newServerWithDependencies(cfg Config, printerTransport printers.Transport, 
 		storageWorkers:    make(chan struct{}, positiveConfigInt(cfg.StorageMaxWorkers, 2)),
 		storageThumbnails: map[string]storageThumbnailCacheEntry{}, cloudStatusNext: map[string]time.Time{},
 		cloudTaskCache: map[int64]cloudTaskCacheEntry{}, cloudTaskInFlight: map[int64]bool{},
+		hmsUnknownRequested: map[string]bool{},
+		hmsHTTPClient:       &http.Client{Timeout: 2 * time.Minute, CheckRedirect: hmsReleaseRedirect},
 	}
 	s.routes()
 	return s
@@ -360,7 +367,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	selectedGroup := r.URL.Query().Get("group")
-	dashboard, err := s.store.Dashboard(selectedGroup)
+	dashboard, err := s.dashboard(selectedGroup)
 	if err == nil || errors.Is(err, farmstorage.ErrNoDatabase) {
 		payload := map[string]any{
 			"ok":                  true,
@@ -1491,7 +1498,7 @@ func (s *Server) handlePrepareModelVersionPrint(w http.ResponseWriter, r *http.R
 		"print_time":     objectOrEmpty(version["print_time"]),
 		"filament_usage": objectOrEmpty(version["filament_usage"]),
 	}
-	dashboard, dashboardErr := s.store.Dashboard("__all__")
+	dashboard, dashboardErr := s.dashboard("__all__")
 	if dashboardErr != nil && !errors.Is(dashboardErr, farmstorage.ErrNoDatabase) {
 		s.writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "runtime": "go", "detail": dashboardErr.Error()})
 		return
@@ -1696,7 +1703,7 @@ func (s *Server) handlePrinters(w http.ResponseWriter, r *http.Request) {
 		s.notImplemented(w, r)
 		return
 	}
-	dashboard, err := s.store.Dashboard("__all__")
+	dashboard, err := s.dashboard("__all__")
 	payload := map[string]any{"ok": true, "runtime": "go", "printers": dashboard.Printers}
 	if errors.Is(err, farmstorage.ErrNoDatabase) {
 		payload["warning"] = "Go 后端未找到 SQLite 数据库，已返回空打印机列表"

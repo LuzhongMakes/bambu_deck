@@ -1,5 +1,11 @@
 # 版本记录
 
+## 1.0.0-rc.6 · HMS 中文说明与被动更新
+
+- 内置 HMS 中文说明词库 `hms/hms-zh.json`，随安装包分发；发布时另生成 `bambu-deck-hms-zh.json` 与 SHA-256 校验文件并作为 GitHub Release 附件上传。
+- 服务发现未维护的 HMS 代码时，后台请求 GitHub Releases 发布清单一次；记录已请求版本，发布标签未变化时跳过清单下载，发现新版本才校验并更新本地发布词库。本地手工维护的说明优先于发布词库。
+- 可通过 `HMS_UPDATE_ENABLED=0` 关闭被动更新；发版前修改 `hms/hms-zh.json` 并同步版本号即可维护中文说明。
+
 ## 1.0.0-rc.5 · 双架构 macOS 安装包
 
 - macOS 安装包同时发布 Apple Silicon（arm64）与 Intel（amd64）版本；发布工具在同一 macOS 主机上构建两套应用并分别签名和生成 SHA-256 校验文件。

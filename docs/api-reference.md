@@ -82,8 +82,10 @@ curl -c cookies.txt \
 | POST | `/api/dashboard/refresh` | JSON `group?`、`serials?` | 后台刷新打印机状态 |
 | GET | `/api/filament-color-mappings` | 无 | 查询耗材颜色 RGB 到中文注释映射 |
 | POST | `/api/filament-color-mappings` | JSON `rgb,label` | 保存颜色映射 |
-| GET | `/api/hms-message-mappings` | 无 | 查询 HMS 本地维护说明 |
+| GET | `/api/hms-message-mappings` | 无 | 查询合并后的 HMS 中文说明（发布词库 + 本地手工，本地优先） |
 | POST | `/api/hms-message-mappings` | JSON `hms_code,title,description?,suggestion?` | 保存 HMS 错误码说明 |
+
+`GET /api/hms-message-mappings` 返回合并后的 `mappings`、`items` 和 `sync`。`sync` 包含被动更新记住的 `requested_version`、`applied_version`、更新时间、清单 SHA-256 与 `last_error`。
 
 刷新示例：
 

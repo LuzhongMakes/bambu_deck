@@ -282,9 +282,13 @@ func hmsCode(attr any, code any) string {
 func hmsMessage(code string, hmsMappings map[string]map[string]string) map[string]any {
 	key := hmsCodeKey(code)
 	if mapping, ok := hmsMappings[key]; ok && strings.TrimSpace(mapping["title"]) != "" {
+		source := strings.TrimSpace(mapping["source"])
+		if source == "" {
+			source = "local"
+		}
 		return map[string]any{
 			"known":       true,
-			"source":      "local",
+			"source":      source,
 			"title":       strings.TrimSpace(mapping["title"]),
 			"description": strings.TrimSpace(mapping["description"]),
 			"suggestion":  strings.TrimSpace(mapping["suggestion"]),

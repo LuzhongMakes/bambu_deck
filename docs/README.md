@@ -1,6 +1,7 @@
 # 文档索引
 
 - [事件通知 Webhook：接入、签名与重试](webhook.md)
+- [HMS 中文说明与发布清单被动更新](hms.md)
 
 - [安装、机型与构建](../README.md) · [主服务](go-backend.md) · [桌面端和 H5](element-plus-frontend.md)
 - [接口与调用示例](api-reference.md)

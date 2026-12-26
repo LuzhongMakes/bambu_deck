@@ -4,7 +4,7 @@
 
 ## 生成可升级的发布包
 
-正式出包时从根目录运行 `go run ./tools/release --version vX.Y.Z`，把版本号替换成与 GitHub Release **完全一致**的标签（预发布例如 `v1.0.0-rc.3`）。构建器会将完整版本注入启动器；省略时使用源码默认值。将 `bambu-deck-darwin-arm64.zip`、`bambu-deck-darwin-amd64.zip`、`bambu-deck-windows-amd64.zip` 和各自的 `.zip.sha256` 作为 Release 附件上传，勿改名。只有 Git 标签不够。不要用源码 ZIP 替代安装包。
+正式出包时从根目录运行 `go run ./tools/release --version vX.Y.Z`，把版本号替换成与 GitHub Release **完全一致**的标签（预发布例如 `v1.0.0-rc.3`）。构建器会将完整版本注入启动器并校验 `hms/hms-zh.json` 的版本与发布标签一致；省略时使用源码默认值。将 `bambu-deck-darwin-arm64.zip`、`bambu-deck-darwin-amd64.zip`、`bambu-deck-windows-amd64.zip`、`bambu-deck-hms-zh.json` 和各自的 `.sha256` 作为 Release 附件上传，勿改名。只有 Git 标签不够。不要用源码 ZIP 替代安装包。
 
 首次缺少依赖时自动执行 npm ci。macOS 主机同时构建 Apple Silicon（arm64）与 Intel（amd64）两套 macOS 包及 Windows x64 包，其他平台构建 Windows x64 包。macOS 使用系统 codesign 进行临时签名。各平台仅一个 Go 入口。输出在 release，构建不会触碰现有安装数据。
 
@@ -20,7 +20,7 @@
 ## 手动升级与恢复
 
 1. 退出旧服务，完整备份安装目录下的 data 和 logs。备份包括账号和凭据，不要作为发布附件。
-2. 在新目录完整解压匹配平台的压缩包。将原 data、logs 复制到新版同级目录，保留旧版备份。不要混用不同版本的 static 和可执行程序。
+2. 在新目录完整解压匹配平台的压缩包。将原 data、logs 复制到新版同级目录，保留旧版备份。不要混用不同版本的 static、slicer、hms 资源和可执行程序。
 3. 启动后核对设备、模型版本和草稿。需要回退时退出新版，使用旧程序及升级前的备份。旧版 WebDAV 配置即使仍在数据库中也不会触发模型同步。
 4. 仅迁移模型时用模型库的本地导出和导入，不需要迁移账号。已存在于远端但不在本机的文件请先独立取回。
 

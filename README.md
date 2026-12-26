@@ -14,12 +14,12 @@
 
 ## 快速开始
 
-1. 将发布包完整解压到可写目录，保留同级的 `static/` 和 `slicer/`。macOS 打开 `BambuDeckLauncher.app`，Windows 打开 `bambu-deck.exe`。双击进入服务控制台，状态变为「运行中」后点击「打开管理页面」。
+1. 将发布包完整解压到可写目录，保留同级的 `static/`、`slicer/` 和 `hms/`。macOS 打开 `BambuDeckLauncher.app`，Windows 打开 `bambu-deck.exe`。双击进入服务控制台，状态变为「运行中」后点击「打开管理页面」。
 2. 访问[桌面端](http://127.0.0.1:8020/ui)。首次用户名是 `admin`，随机密码在发布目录的 `data/initial-password.txt`。妥善保存后删除这个明文文件。这里登录的是本机面板，拓竹云账号在下一步单独配置。
 3. 在「账号与导入」登录拓竹云并选择要导入的设备，或手动添加局域网设备。为设备设置易识别的名称和分组，再到「打印机群控」确认在线状态、连接方式和最近刷新时间。
 4. 打开「群控预览」核对设备。要试用模型库，可以先上传一个 3MF，点击封面查看它包含哪些盘、哪些盘已切片。查看和预览不会启动打印。
 
-**macOS 只读目录提示**：系统有时会从临时只读位置（`AppTranslocation`）运行下载的应用。若启动器提示选择文件夹，请选中本次完整解压的可信文件夹，里面应同时包含 `BambuDeckLauncher.app`、`static/` 和 `slicer/`，不要选 `.app` 本身或旧版目录。数据仍保存在所选目录，取消会退出。若磁盘只读，请先把完整目录复制到个人可写位置。无需关闭系统安全保护。
+**macOS 只读目录提示**：系统有时会从临时只读位置（`AppTranslocation`）运行下载的应用。若启动器提示选择文件夹，请选中本次完整解压的可信文件夹，里面应同时包含 `BambuDeckLauncher.app`、`static/`、`slicer/` 和 `hms/`，不要选 `.app` 本身或旧版目录。数据仍保存在所选目录，取消会退出。若磁盘只读，请先把完整目录复制到个人可写位置。无需关闭系统安全保护。
 
 控制台可以启动、停止、重启服务，查看运行时长和实时日志，打开数据及日志目录。清空仅影响当前窗口。关闭窗口后服务继续运行，点击菜单栏或系统托盘图标可以重新打开窗口，选择「停止服务并退出」可完全退出。停止服务期间监测及通知也会停止。
 
@@ -154,12 +154,13 @@ go run ./tools/release --ui-only
 go run ./cmd/bambu-deck --env=local
 ~~~
 
-运行 go test ./... 测试 Go 代码，npm --prefix frontend run test:toolpath 测试路径解析。go run ./tools/release 生成发布包；在 macOS 上会同时生成 Apple Silicon 与 Intel 两套安装包。详见[发布说明](docs/releasing.md)。
+运行 go test ./... 测试 Go 代码，npm --prefix frontend run test:toolpath 测试路径解析。go run ./tools/release 生成发布包；在 macOS 上会同时生成 Apple Silicon 与 Intel 两套安装包。`hms/hms-zh.json` 是内置 HMS 中文说明清单，发布时同步生成 `release/bambu-deck-hms-zh.json` 与校验文件并在 GitHub Release 中被动更新。详见[发布说明](docs/releasing.md)和[HMS 中文说明](docs/hms.md)。
 
 ## 项目结构
 
 - cmd/bambu-deck：唯一服务入口；internal：接口、数据库、打印机通信与切片任务调度。
 - frontend、frontend_h5：Web 和移动端；static：页面构建结果和图标。
 - slicer：仅切片时调用的两个 Python 标准库脚本；tools/release：Go 打包工具。
+- hms：内置 HMS 中文说明清单；internal/hms：清单解析与校验。
 - [文档](docs/README.md) · [贡献说明](CONTRIBUTING.md)
 - [MCP 本机接入与后续规划](docs/mcp/README.md)

@@ -128,6 +128,16 @@ var schemaStatements = []string{
 		hms_code TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
 		suggestion TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
 	)`,
+	`CREATE TABLE IF NOT EXISTS hms_release_mappings (
+		hms_code TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+		suggestion TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS hms_update_state (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		requested_version TEXT NOT NULL DEFAULT '', applied_version TEXT NOT NULL DEFAULT '',
+		requested_at TEXT NOT NULL DEFAULT '', applied_at TEXT NOT NULL DEFAULT '',
+		manifest_sha256 TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT ''
+	)`,
 	`CREATE TABLE IF NOT EXISTS model_collections (
 		id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
 		description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL

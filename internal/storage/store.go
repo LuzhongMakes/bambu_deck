@@ -1594,9 +1594,22 @@ func (s Store) HMSMessageMappingsPayload() (map[string]any, error) {
 			"title":       message["title"],
 			"description": message["description"],
 			"suggestion":  message["suggestion"],
+			"source":      message["source"],
 		})
 	}
-	return map[string]any{"mappings": mappings, "items": items}, nil
+	state := loadHMSUpdateState(db)
+	return map[string]any{
+		"mappings": mappings,
+		"items":    items,
+		"sync": map[string]any{
+			"requested_version": state.RequestedVersion,
+			"applied_version":   state.AppliedVersion,
+			"requested_at":      state.RequestedAt,
+			"applied_at":        state.AppliedAt,
+			"manifest_sha256":   state.ManifestSHA256,
+			"last_error":        state.LastError,
+		},
+	}, nil
 }
 
 func (s Store) UpdatePrinterGroup(serial string, group string) (map[string]any, error) {
@@ -2149,25 +2162,34 @@ func loadFilamentColorMappings(db *sql.DB) map[string]string {
 }
 
 func loadHMSMessageMappings(db *sql.DB) map[string]map[string]string {
-	rows, err := db.Query("SELECT hms_code, title, description, suggestion FROM hms_message_mappings ORDER BY hms_code")
-	if err != nil {
-		return map[string]map[string]string{}
-	}
-	defer rows.Close()
 	result := map[string]map[string]string{}
-	for rows.Next() {
-		var code, title, description, suggestion string
-		if err := rows.Scan(&code, &title, &description, &suggestion); err != nil {
+	for _, source := range []struct {
+		table string
+		name  string
+	}{
+		{"hms_release_mappings", "release"},
+		{"hms_message_mappings", "local"},
+	} {
+		rows, err := db.Query("SELECT hms_code, title, description, suggestion FROM " + source.table + " ORDER BY hms_code")
+		if err != nil {
 			continue
 		}
-		key := hmsCodeKey(code)
-		if key != "" {
-			result[key] = map[string]string{
-				"title":       strings.TrimSpace(title),
-				"description": strings.TrimSpace(description),
-				"suggestion":  strings.TrimSpace(suggestion),
+		for rows.Next() {
+			var code, title, description, suggestion string
+			if err := rows.Scan(&code, &title, &description, &suggestion); err != nil {
+				continue
+			}
+			key := hmsCodeKey(code)
+			if key != "" && strings.TrimSpace(title) != "" {
+				result[key] = map[string]string{
+					"title":       strings.TrimSpace(title),
+					"description": strings.TrimSpace(description),
+					"suggestion":  strings.TrimSpace(suggestion),
+					"source":      source.name,
+				}
 			}
 		}
+		rows.Close()
 	}
 	return result
 }
