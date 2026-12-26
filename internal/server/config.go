@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -13,6 +14,9 @@ type Config struct {
 	Host                           string
 	Port                           string
 	AppRoot                        string
+	ResourceRoot                   string
+	MacBundle                      string
+	PortableInstall                bool
 	DatabasePath                   string
 	AuthEnabled                    bool
 	AuthUsername                   string
@@ -52,20 +56,58 @@ type Config struct {
 }
 
 func ConfigFromEnv() Config {
-	return ConfigFromRoot(AppRootFromEnv())
+	return configFromPaths(appPathsFromEnv())
 }
 
 // AppRootFromEnv locates the installation without reading its configuration.
 func AppRootFromEnv() string {
-	root, err := os.Getwd()
-	if err != nil {
-		root = "."
+	return appPathsFromEnv().AppRoot
+}
+
+type resolvedAppPaths struct {
+	AppRoot         string
+	ResourceRoot    string
+	MacBundle       string
+	PortableInstall bool
+}
+
+func appPathsFromEnv() resolvedAppPaths {
+	cwd, err := os.Getwd()
+	if err != nil || cwd == "" {
+		cwd = "."
 	}
-	if envRoot := os.Getenv("BAMBU_DECK_APP_ROOT"); envRoot != "" {
+	executable, _ := os.Executable()
+	home, _ := os.UserHomeDir()
+	return resolveAppPaths(cwd, executable, os.Getenv("BAMBU_DECK_APP_ROOT"), home, runtime.GOOS)
+}
+
+func resolveAppPaths(cwd, executable, envRoot, home, goos string) resolvedAppPaths {
+	if goos == "darwin" && executable != "" {
+		if bundle, resources, installDir, ok := macBundleLayout(executable); ok {
+			if envRoot != "" {
+				root := absoluteClean(envRoot)
+				portableRoot := macPortableRoot(installDir)
+				return resolvedAppPaths{
+					AppRoot: root, ResourceRoot: resources, MacBundle: bundle,
+					PortableInstall: portableRoot != "" && filepath.Clean(root) == filepath.Clean(portableRoot),
+				}
+			}
+			if portableRoot := macPortableRoot(installDir); portableRoot != "" {
+				return resolvedAppPaths{AppRoot: portableRoot, ResourceRoot: resources, MacBundle: bundle, PortableInstall: true}
+			}
+			return resolvedAppPaths{
+				AppRoot:      absoluteClean(filepath.Join(home, "Library", "Application Support", "Bambu Deck")),
+				ResourceRoot: resources,
+				MacBundle:    bundle,
+			}
+		}
+	}
+	root := cwd
+	if envRoot != "" {
 		root = envRoot
 	} else {
 		executableDir := ""
-		if executable, executableErr := os.Executable(); executableErr == nil {
+		if executable != "" {
 			executableDir = filepath.Dir(executable)
 		}
 		if executableDir != "" && isAppRoot(executableDir) {
@@ -76,20 +118,98 @@ func AppRootFromEnv() string {
 			root = discoverAppRoot(root, executableDir)
 		}
 	}
-	root = filepath.Clean(root)
+	root = absoluteClean(root)
+	return resolvedAppPaths{AppRoot: root, ResourceRoot: root}
+}
+
+func absoluteClean(path string) string {
+	if path == "" {
+		return ""
+	}
+	root := filepath.Clean(path)
 	if absRoot, err := filepath.Abs(root); err == nil {
 		root = absRoot
 	}
 	return root
 }
 
-// ConfigFromRoot loads the settings of the chosen installation only.
+// macBundleLayout recognizes a complete macOS .app bundle. Resources stay
+// inside the signed bundle even when AppTranslocation mounts it read-only.
+func macBundleLayout(executable string) (bundle, resources, installDir string, ok bool) {
+	exeDir := filepath.Dir(filepath.Clean(executable))
+	contents := filepath.Dir(exeDir)
+	bundle = filepath.Dir(contents)
+	if filepath.Base(exeDir) != "MacOS" || filepath.Base(contents) != "Contents" || filepath.Ext(bundle) != ".app" {
+		return "", "", "", false
+	}
+	resources = filepath.Join(contents, "Resources")
+	if info, err := os.Stat(resources); err != nil || !info.IsDir() {
+		return "", "", "", false
+	}
+	return absoluteClean(bundle), absoluteClean(resources), absoluteClean(filepath.Dir(bundle)), true
+}
+
+func macPortableRoot(installDir string) string {
+	clean := absoluteClean(installDir)
+	if clean == "" || clean == string(filepath.Separator) {
+		return ""
+	}
+	slashPath := filepath.ToSlash(clean) + "/"
+	if strings.Contains(slashPath, "/AppTranslocation/") {
+		return ""
+	}
+	for _, name := range []string{
+		"static/element-ui/.vite/manifest.json",
+		"static/h5/index.html",
+		"slicer/slicer_worker.py",
+	} {
+		info, err := os.Stat(filepath.Join(clean, filepath.FromSlash(name)))
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return ""
+		}
+	}
+	probe, err := os.CreateTemp(clean, ".bambu-deck-write-*")
+	if err != nil {
+		return ""
+	}
+	probePath := probe.Name()
+	_ = probe.Close()
+	if os.Remove(probePath) != nil {
+		return ""
+	}
+	return clean
+}
+
+func (c Config) resourceRoot() string {
+	if strings.TrimSpace(c.ResourceRoot) != "" {
+		return filepath.Clean(c.ResourceRoot)
+	}
+	if strings.TrimSpace(c.AppRoot) != "" {
+		return filepath.Clean(c.AppRoot)
+	}
+	return "."
+}
+
+// ConfigFromRoot loads settings for an explicit installation or data root.
 func ConfigFromRoot(root string) Config {
+	root = absoluteClean(root)
+	return configFromPaths(resolvedAppPaths{AppRoot: root, ResourceRoot: root})
+}
+
+func configFromPaths(paths resolvedAppPaths) Config {
+	root := absoluteClean(paths.AppRoot)
+	resources := absoluteClean(paths.ResourceRoot)
+	if resources == "" {
+		resources = root
+	}
 	fileEnv := loadDataEnv(filepath.Join(root, "data", ".env"))
 	return Config{
 		Host:                           configValue(fileEnv, "BAMBU_DECK_HOST", "127.0.0.1"),
 		Port:                           configValue(fileEnv, "BAMBU_DECK_PORT", "8020"),
 		AppRoot:                        root,
+		ResourceRoot:                   resources,
+		MacBundle:                      absoluteClean(paths.MacBundle),
+		PortableInstall:                paths.PortableInstall,
 		DatabasePath:                   configValue(fileEnv, "DATABASE_PATH", filepath.Join(root, "data", "bambu_deck.sqlite3")),
 		AuthEnabled:                    configBool(fileEnv, "AUTH_ENABLED", true),
 		AuthUsername:                   configValue(fileEnv, "AUTH_USERNAME", "admin"),

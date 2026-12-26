@@ -14,22 +14,22 @@
 
 ## 快速开始
 
-1. 将发布包完整解压到可写目录，保留同级的 `static/`、`slicer/` 和 `hms/`。macOS 打开 `BambuDeckLauncher.app`，Windows 打开 `bambu-deck.exe`。双击进入服务控制台，状态变为「运行中」后点击「打开管理页面」。
-2. 访问[桌面端](http://127.0.0.1:8020/ui)。首次用户名是 `admin`，随机密码在发布目录的 `data/initial-password.txt`。妥善保存后删除这个明文文件。这里登录的是本机面板，拓竹云账号在下一步单独配置。
+1. macOS 推荐下载对应芯片的 DMG（`darwin-arm64` 用于 Apple Silicon，`darwin-amd64` 用于 Intel），打开后把 `BambuDeckLauncher.app` 拖入「应用程序」；也可以下载同名 `.pkg` 按提示安装到「应用程序」。首次打开若系统提示应用未经公证，请在「应用程序」中右键应用选择「打开」。Windows 打开 `bambu-deck.exe`。双击进入服务控制台，状态变为「运行中」后点击「打开管理页面」。
+2. 访问[桌面端](http://127.0.0.1:8020/ui)。首次用户名是 `admin`，随机密码在数据目录的 `data/initial-password.txt`（DMG / PKG 安装版位于 `~/Library/Application Support/Bambu Deck/`）。妥善保存后删除这个明文文件。这里登录的是本机面板，拓竹云账号在下一步单独配置。
 3. 在「账号与导入」登录拓竹云并选择要导入的设备，或手动添加局域网设备。为设备设置易识别的名称和分组，再到「打印机群控」确认在线状态、连接方式和最近刷新时间。
 4. 打开「群控预览」核对设备。要试用模型库，可以先上传一个 3MF，点击封面查看它包含哪些盘、哪些盘已切片。查看和预览不会启动打印。
 
-**macOS 只读目录提示**：系统有时会从临时只读位置（`AppTranslocation`）运行下载的应用。若启动器提示选择文件夹，请选中本次完整解压的可信文件夹，里面应同时包含 `BambuDeckLauncher.app`、`static/`、`slicer/` 和 `hms/`，不要选 `.app` 本身或旧版目录。数据仍保存在所选目录，取消会退出。若磁盘只读，请先把完整目录复制到个人可写位置。无需关闭系统安全保护。
+**macOS 数据目录**：安装版应用自包含网页、H5、切片脚本和 HMS 清单，不再要求选择可信目录。`data/` 和 `logs/` 固定保存在 `~/Library/Application Support/Bambu Deck/`，升级应用不会修改数据。完整解压 ZIP 便携包并从该目录运行时，仍优先使用同级的 `data/`、`logs/`，兼容旧便携安装；也可直接打开 ZIP 中的 `.app` 使用 Application Support 数据目录。详见 [macOS 安装与数据](docs/macos.md)。
 
 控制台可以启动、停止、重启服务，查看运行时长和实时日志，打开数据及日志目录。清空仅影响当前窗口。关闭窗口后服务继续运行，点击菜单栏或系统托盘图标可以重新打开窗口，选择「停止服务并退出」可完全退出。停止服务期间监测及通知也会停止。
 
-**版本升级**：在电脑上的「服务控制台 → 检查更新」手动查看项目的 GitHub Releases。核对版本和说明后「下载并校验」。确认没有正在下发或切片的任务，再手动停止服务、备份 `data/` 和 `logs/`，点击「继续升级」。同意复制后，启动器在原目录旁准备新版，保留旧版。请退出旧启动器再打开新版。详见[升级与恢复](docs/releasing.md)。不含升级器的旧版本需先手动升级一次。
+**版本升级**：在电脑上的「服务控制台 → 检查更新」手动查看项目的 GitHub Releases。核对版本和说明后「下载并校验」。确认没有正在下发或切片的任务，再手动停止服务、备份 `data/` 和 `logs/`，点击「继续升级」。安装版会备份当前应用到同目录并替换新版，数据目录不变；便携版在原目录旁准备新版。请退出旧启动器再打开新版。详见[升级与恢复](docs/releasing.md)。不含升级器的旧版本需先手动升级一次。
 
 默认仅限本机访问。在可信网络中选择「局域网」后，服务已停止时直接点击「启动服务」，会自动保存并应用当前选择的访问范围和端口；运行中修改设置则点击「应用并重启」。桌面配置保存在 `data/launcher.json`。也可退出启动器，从发布目录运行命令行模式：
 
 | 平台 | 启动局域网模式 |
 | --- | --- |
-| macOS 终端 | `./BambuDeckLauncher.app/Contents/MacOS/bambu-deck --env=lan` |
+| macOS 终端 | `/Applications/BambuDeckLauncher.app/Contents/MacOS/bambu-deck --env=lan` |
 | Windows PowerShell | `.\bambu-deck.exe --env=lan` |
 
 手机浏览器打开 `http://服务电脑的局域网IP:8020/h5/`，把地址里的 IP 换成电脑的实际地址。手机上的 `127.0.0.1` 指向手机本身。可用 `--port` 指定其他端口；终端前台运行时用 Ctrl+C 退出。升级前停止服务，备份并保留 `data/`、`logs/`。
@@ -154,7 +154,7 @@ go run ./tools/release --ui-only
 go run ./cmd/bambu-deck --env=local
 ~~~
 
-运行 go test ./... 测试 Go 代码，npm --prefix frontend run test:toolpath 测试路径解析。go run ./tools/release 生成发布包；在 macOS 上会同时生成 Apple Silicon 与 Intel 两套安装包。`hms/hms-zh.json` 是内置 HMS 中文说明清单，发布时同步生成 `release/bambu-deck-hms-zh.json` 与校验文件并在 GitHub Release 中被动更新。详见[发布说明](docs/releasing.md)和[HMS 中文说明](docs/hms.md)。
+运行 go test ./... 测试 Go 代码，npm --prefix frontend run test:toolpath 测试路径解析。go run ./tools/release 生成发布包；在 macOS 上会同时生成 Apple Silicon 与 Intel 的 ZIP、DMG 和 PKG。`hms/hms-zh.json` 是内置 HMS 中文说明清单，发布时同步生成 `release/bambu-deck-hms-zh.json` 与校验文件并在 GitHub Release 中被动更新。详见[发布说明](docs/releasing.md)和[HMS 中文说明](docs/hms.md)。
 
 ## 项目结构
 
@@ -162,5 +162,6 @@ go run ./cmd/bambu-deck --env=local
 - frontend、frontend_h5：Web 和移动端；static：页面构建结果和图标。
 - slicer：仅切片时调用的两个 Python 标准库脚本；tools/release：Go 打包工具。
 - hms：内置 HMS 中文说明清单；internal/hms：清单解析与校验。
+- [macOS 安装与数据](docs/macos.md)：DMG / PKG 安装说明、数据目录和在线更新行为。
 - [文档](docs/README.md) · [贡献说明](CONTRIBUTING.md)
 - [MCP 本机接入与后续规划](docs/mcp/README.md)

@@ -1326,7 +1326,7 @@ func (s *Server) runSlicerWorker(jobID int64, jobRoot string, manifestPath strin
 	if strings.TrimSpace(manifestPath) == "" {
 		return map[string]any{"ok": false, "runtime": "go", "error": "切片草稿 manifest 不存在"}
 	}
-	worker := filepath.Join(s.cfg.AppRoot, "slicer", "slicer_worker.py")
+	worker := filepath.Join(s.cfg.resourceRoot(), "slicer", "slicer_worker.py")
 	if info, err := os.Stat(worker); err != nil || info.IsDir() {
 		return map[string]any{"ok": false, "runtime": "go", "error": "缺少切片执行器 slicer/slicer_worker.py"}
 	}

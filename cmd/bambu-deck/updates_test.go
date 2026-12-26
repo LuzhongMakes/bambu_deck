@@ -120,6 +120,130 @@ func fixtureController(t *testing.T) *controller {
 	return newController(server.Config{AppRoot: root, DatabasePath: filepath.Join(root, "data", "bambu_deck.sqlite3"), Host: "127.0.0.1", Port: "0"})
 }
 
+func fixtureMacInstalledPackage(t *testing.T, folder, version string, complete bool) []byte {
+	t.Helper()
+	files := map[string]string{
+		"static/element-ui/.vite/manifest.json":           "portable",
+		"static/h5/index.html":                            "portable",
+		"BambuDeckLauncher.app/Contents/Info.plist":       "version=" + version,
+		"BambuDeckLauncher.app/Contents/MacOS/bambu-deck": "binary-" + version,
+	}
+	if complete {
+		files["BambuDeckLauncher.app/Contents/Resources/static/element-ui/.vite/manifest.json"] = "manifest-" + version
+		files["BambuDeckLauncher.app/Contents/Resources/static/h5/index.html"] = "h5-" + version
+		files["BambuDeckLauncher.app/Contents/Resources/slicer/slicer_worker.py"] = "worker-" + version
+		files["BambuDeckLauncher.app/Contents/Resources/hms/hms-zh.json"] = "{}"
+	}
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	for name, content := range files {
+		f, err := w.Create(folder + "/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(f, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func TestInstalledMacBundleUpdateReplacesAppAndKeepsData(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS bundle update")
+	}
+	base := t.TempDir()
+	appBundle := filepath.Join(base, "Applications", "BambuDeckLauncher.app")
+	writeFile := func(name, content string) {
+		t.Helper()
+		path := filepath.Join(appBundle, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("Contents/Info.plist", "old")
+	writeFile("Contents/MacOS/bambu-deck", "old-binary")
+	dataRoot := filepath.Join(base, "Library", "Application Support", "Bambu Deck")
+	if err := os.MkdirAll(filepath.Join(dataRoot, "data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dataRoot, "data", "bambu_deck.sqlite3")
+	if err := os.WriteFile(dbPath, []byte("existing-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := newController(server.Config{AppRoot: dataRoot, DatabasePath: dbPath, MacBundle: appBundle, Host: "127.0.0.1", Port: "0"})
+	folder := "bambu-deck-darwin-amd64"
+	raw := fixtureMacInstalledPackage(t, folder, "new-version", true)
+	sum := fmt.Sprintf("%x", sha256.Sum256(raw))
+	archive := filepath.Join(t.TempDir(), "update.zip")
+	if err := os.WriteFile(archive, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u := updateSession{
+		archive: archive,
+		offer:   updateOffer{Tag: "v3.1.0", Filename: folder + ".zip", Size: int64(len(raw)), digest: sum, Newer: true, Installed: true},
+	}
+	destination, err := u.install(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if destination != filepath.Dir(appBundle) || u.archive != "" {
+		t.Fatalf("unexpected destination=%q archive=%q", destination, u.archive)
+	}
+	got, err := os.ReadFile(filepath.Join(appBundle, "Contents", "MacOS", "bambu-deck"))
+	if err != nil || string(got) != "binary-new-version" {
+		t.Fatalf("new app was not installed: %q err=%v", got, err)
+	}
+	if b, err := os.ReadFile(dbPath); err != nil || string(b) != "existing-data" {
+		t.Fatal("installed update changed application data")
+	}
+	backups, err := filepath.Glob(filepath.Join(filepath.Dir(appBundle), "BambuDeckLauncher.previous-3.1.0*.app", "Contents", "MacOS", "bambu-deck"))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("missing app backup: %v %#v", err, backups)
+	}
+	if old, _ := os.ReadFile(backups[0]); string(old) != "old-binary" {
+		t.Fatalf("unexpected backup content: %q", old)
+	}
+}
+
+func TestInstalledMacBundleUpdateRejectsIncompleteOrTranslocatedApp(t *testing.T) {
+	base := t.TempDir()
+	appBundle := filepath.Join(base, "Applications", "BambuDeckLauncher.app")
+	if err := os.MkdirAll(filepath.Join(appBundle, "Contents", "MacOS"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appBundle, "Contents", "MacOS", "bambu-deck"), []byte("old"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	folder := "bambu-deck-darwin-amd64"
+	raw := fixtureMacInstalledPackage(t, folder, "incomplete", false)
+	sum := fmt.Sprintf("%x", sha256.Sum256(raw))
+	archive := filepath.Join(t.TempDir(), "update.zip")
+	if err := os.WriteFile(archive, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	offer := updateOffer{Tag: "v3.2.0", Filename: folder + ".zip", Size: int64(len(raw)), digest: sum}
+	if _, err := prepareMacBundleUpdate(appBundle, archive, offer); err == nil {
+		t.Fatal("incomplete self-contained app was accepted")
+	}
+	if old, _ := os.ReadFile(filepath.Join(appBundle, "Contents", "MacOS", "bambu-deck")); string(old) != "old" {
+		t.Fatal("rejected update changed current app")
+	}
+	translocated := filepath.Join(base, "private", "var", "folders", "AppTranslocation", "UUID", "d", "BambuDeckLauncher.app")
+	if err := os.MkdirAll(filepath.Join(translocated, "Contents", "MacOS"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareMacBundleUpdate(translocated, archive, offer); err == nil || !strings.Contains(err.Error(), "临时只读") {
+		t.Fatalf("translocated app was accepted: %v", err)
+	}
+}
+
 func TestUpdateDownloadAndInstall(t *testing.T) {
 	for _, sidecar := range []bool{false, true} {
 		t.Run(fmt.Sprint("sidecar=", sidecar), func(t *testing.T) {

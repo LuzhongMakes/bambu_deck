@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -25,6 +26,15 @@ func (u *updateSession) install(c *controller) (string, error) {
 	if u.archive == "" || u.offer.digest == "" || u.destination != "" {
 		return "", errors.New("请先下载并校验更新包")
 	}
+	if c.cfg.MacBundle != "" && !c.cfg.PortableInstall {
+		dir, err := prepareMacBundleUpdate(c.cfg.MacBundle, u.archive, u.offer)
+		if err != nil {
+			return "", err
+		}
+		u.destination = dir
+		u.clearDownload()
+		return dir, nil
+	}
 	root := filepath.Clean(c.cfg.AppRoot)
 	if !filepath.IsAbs(root) || filepath.Dir(root) == root || filepath.Clean(c.cfg.DatabasePath) != filepath.Join(root, "data", "bambu_deck.sqlite3") || os.Getenv("BAMBU_DECK_APP_ROOT") != "" || os.Getenv("DATABASE_PATH") != "" || os.Getenv("BAMBU_DECK_LOG_PATH") != "" {
 		return "", errors.New("非标准安装或自定义数据路径，请使用手动升级")
@@ -39,20 +49,11 @@ func (u *updateSession) install(c *controller) (string, error) {
 }
 
 func prepareInstallation(root, archive string, o updateOffer) (string, error) {
-	f, err := os.Open(archive)
+	f, z, err := openVerifiedUpdateArchive(archive, o)
 	if err != nil {
-		return "", errors.New("更新包已丢失，请重新下载")
+		return "", err
 	}
 	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, maxArchiveSize+1))
-	if err != nil || n != o.Size || hex.EncodeToString(h.Sum(nil)) != o.digest {
-		return "", errors.New("安装前复核 SHA-256 失败，请重新下载")
-	}
-	z, err := zip.NewReader(f, n)
-	if err != nil {
-		return "", errors.New("无法打开更新压缩包")
-	}
 	dir, err := os.MkdirTemp(filepath.Dir(root), "Bambu-Deck-"+o.Tag+"-")
 	if err != nil {
 		return "", errors.New("无法在旧版旁创建新目录，请检查写入权限")
@@ -78,6 +79,152 @@ func prepareInstallation(root, archive string, o updateOffer) (string, error) {
 	}
 	done = true
 	return dir, nil
+}
+
+func openVerifiedUpdateArchive(archive string, o updateOffer) (*os.File, *zip.Reader, error) {
+	f, err := os.Open(archive)
+	if err != nil {
+		return nil, nil, errors.New("更新包已丢失，请重新下载")
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, maxArchiveSize+1))
+	if err != nil || n != o.Size || hex.EncodeToString(h.Sum(nil)) != o.digest {
+		f.Close()
+		return nil, nil, errors.New("安装前复核 SHA-256 失败，请重新下载")
+	}
+	z, err := zip.NewReader(f, n)
+	if err != nil {
+		f.Close()
+		return nil, nil, errors.New("无法打开更新压缩包")
+	}
+	return f, z, nil
+}
+
+func prepareMacBundleUpdate(target, archive string, o updateOffer) (string, error) {
+	target = filepath.Clean(target)
+	if !filepath.IsAbs(target) || filepath.Base(target) != "BambuDeckLauncher.app" {
+		return "", errors.New("安装位置不是 BambuDeckLauncher.app")
+	}
+	if strings.Contains(filepath.ToSlash(target)+"/", "/AppTranslocation/") {
+		return "", errors.New("当前应用在临时只读位置运行，请先把 BambuDeckLauncher.app 移到「应用程序」后再更新")
+	}
+	info, err := os.Lstat(target)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("找不到当前应用包，请使用 DMG 或 PKG 手动升级")
+	}
+	parent := filepath.Dir(target)
+	staging, err := os.MkdirTemp(parent, ".BambuDeckLauncher-update-")
+	if err != nil {
+		return "", errors.New("无法在应用目录准备新版，请确认当前用户可写入应用所在文件夹，或使用 DMG / PKG 手动升级")
+	}
+	defer func() {
+		_ = os.RemoveAll(staging)
+	}()
+	newApp := filepath.Join(staging, "BambuDeckLauncher.app")
+	if err := os.MkdirAll(newApp, 0o700); err != nil {
+		return "", errors.New("无法创建新版应用暂存目录")
+	}
+	out, err := os.OpenRoot(newApp)
+	if err != nil {
+		return "", errors.New("无法打开新版暂存目录")
+	}
+	defer out.Close()
+	f, z, err := openVerifiedUpdateArchive(archive, o)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	folder := strings.TrimSuffix(o.Filename, ".zip")
+	if err := unpackMacAppBundle(z, out, folder); err != nil {
+		return "", err
+	}
+	backup := uniqueMacBackupPath(parent, o.Tag)
+	if err := os.Rename(target, backup); err != nil {
+		return "", fmt.Errorf("无法备份旧应用：%w", err)
+	}
+	if err := os.Rename(newApp, target); err != nil {
+		if restoreErr := os.Rename(backup, target); restoreErr != nil {
+			return "", fmt.Errorf("替换新版失败且无法自动恢复，请手动把 %s 改回 BambuDeckLauncher.app", backup)
+		}
+		return "", fmt.Errorf("替换新版失败，已恢复旧版：%w", err)
+	}
+	return parent, nil
+}
+
+func uniqueMacBackupPath(parent, tag string) string {
+	cleanTag := strings.Map(func(r rune) rune {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '.' || r == '-' {
+			return r
+		}
+		return '-'
+	}, strings.TrimPrefix(strings.TrimSpace(tag), "v"))
+	if cleanTag == "" {
+		cleanTag = "previous"
+	}
+	base := "BambuDeckLauncher.previous-" + cleanTag
+	candidate := filepath.Join(parent, base+".app")
+	for index := 2; ; index++ {
+		if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+		candidate = filepath.Join(parent, fmt.Sprintf("%s-%d.app", base, index))
+	}
+}
+
+func unpackMacAppBundle(z *zip.Reader, out *os.Root, folder string) error {
+	appPrefix := folder + "/BambuDeckLauncher.app/"
+	required := map[string]bool{
+		"Contents/Info.plist":                                      true,
+		"Contents/MacOS/bambu-deck":                                true,
+		"Contents/Resources/static/element-ui/.vite/manifest.json": true,
+		"Contents/Resources/static/h5/index.html":                  true,
+		"Contents/Resources/slicer/slicer_worker.py":               true,
+		"Contents/Resources/hms/hms-zh.json":                       true,
+	}
+	invalid := errors.New("更新包不是完整的 macOS 应用包")
+	if len(z.File) > 12000 {
+		return invalid
+	}
+	remaining := uint64(2 << 30)
+	for _, entry := range z.File {
+		rel, ok := strings.CutPrefix(entry.Name, appPrefix)
+		if !ok {
+			continue
+		}
+		if !entry.Mode().IsRegular() || entry.UncompressedSize64 > remaining || !fs.ValidPath(rel) || strings.ContainsAny(rel, "\\:") {
+			return invalid
+		}
+		remaining -= entry.UncompressedSize64
+		for _, part := range strings.Split(rel, "/") {
+			if strings.HasSuffix(part, " ") || strings.HasSuffix(part, ".") {
+				return invalid
+			}
+		}
+		path, err := filepath.Localize(rel)
+		if err != nil {
+			return invalid
+		}
+		src, err := entry.Open()
+		if err != nil {
+			return invalid
+		}
+		mode := fs.FileMode(0644)
+		if rel == "Contents/MacOS/bambu-deck" {
+			mode = 0755
+		}
+		err = writeUpgradeFile(out, path, src, mode)
+		src.Close()
+		if err != nil {
+			return errors.New("解压新版应用失败，请检查可用空间")
+		}
+		if entry.UncompressedSize64 > 0 {
+			delete(required, rel)
+		}
+	}
+	if len(required) != 0 {
+		return invalid
+	}
+	return nil
 }
 
 func unpackRelease(z *zip.Reader, out *os.Root, folder string) error {

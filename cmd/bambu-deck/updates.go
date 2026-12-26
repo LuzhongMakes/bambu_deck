@@ -45,15 +45,16 @@ type githubRelease struct {
 // Only this display projection crosses the webview boundary. All download
 // locations and installation paths are constructed by the native launcher.
 type updateOffer struct {
-	Tag      string `json:"tag"`
-	Notes    string `json:"notes"`
-	Newer    bool   `json:"newer"`
-	Preview  bool   `json:"preview"`
-	Custom   bool   `json:"custom"`
-	Filename string `json:"filename"`
-	Size     int64  `json:"size"`
-	Problem  string `json:"problem"`
-	digest   string
+	Tag       string `json:"tag"`
+	Notes     string `json:"notes"`
+	Newer     bool   `json:"newer"`
+	Preview   bool   `json:"preview"`
+	Custom    bool   `json:"custom"`
+	Filename  string `json:"filename"`
+	Size      int64  `json:"size"`
+	Problem   string `json:"problem"`
+	Installed bool   `json:"installed,omitempty"`
+	digest    string
 }
 
 func selectUpdate(releases []githubRelease, current, platform string, preview, custom bool) (updateOffer, error) {
@@ -283,6 +284,7 @@ func (u *updateSession) handle(c *controller, r *http.Request, openFile, openURL
 		if err != nil {
 			return "", err
 		}
+		o.Installed = c.cfg.MacBundle != "" && !c.cfg.PortableInstall
 		u.offer = o
 		b, err := json.Marshal(o)
 		return string(b), err

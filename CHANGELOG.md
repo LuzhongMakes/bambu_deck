@@ -1,5 +1,11 @@
 # 版本记录
 
+## 1.0.0-rc.7 · macOS 安装包与免选目录启动
+
+- macOS 应用改为自包含 `BambuDeckLauncher.app`：Web、H5、HMS 中文字典和切片脚本内置到 `Contents/Resources`。发布同时提供 DMG（拖入「应用程序」）、PKG（安装到 `/Applications`）和兼容旧版升级的 ZIP。
+- 移除启动时选择可信数据目录的弹窗。DMG / PKG 安装版把 `data/`、`logs/` 保存在 `~/Library/Application Support/Bambu Deck/`；从完整 ZIP 便携目录运行且目录可写时仍沿用同级 `data/` 和 `logs/`。
+- 安装版应用在线更新时校验并解压新 `.app`，备份当前应用到同目录后替换，数据目录不变；便携版保持并排升级。
+
 ## 1.0.0-rc.6 · HMS 中文说明与被动更新
 
 - 内置 HMS 中文说明词库 `hms/hms-zh.json`，随安装包分发；发布时另生成 `bambu-deck-hms-zh.json` 与 SHA-256 校验文件并作为 GitHub Release 附件上传。

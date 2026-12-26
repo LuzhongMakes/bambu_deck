@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +26,11 @@ import (
 var documents = []string{"README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "SECURITY.md"}
 
 const localBuilder = "tools/extensions/main.go"
+
+const (
+	appBundleName = "BambuDeckLauncher.app"
+	appIconSource = "frontend/src/assets/bambu-deck-logo.png"
+)
 
 var helpers = []string{"slicer/slicer_worker.py", "slicer/bambu_studio_slice.py"}
 
@@ -114,6 +120,14 @@ func archive(work, name string, files []string, base string) {
 	write(target+".sha256", []byte(fmt.Sprintf("%x  %s\n", sum, filepath.Base(target))))
 	log.Print(target)
 }
+
+func publishReleaseFile(workPath, target string) {
+	check(os.MkdirAll(filepath.Dir(target), 0755))
+	check(os.Rename(workPath, target))
+	sum := sha256.Sum256(read(target))
+	write(target+".sha256", []byte(fmt.Sprintf("%x  %s\n", sum, filepath.Base(target))))
+	log.Print(target)
+}
 func screenshotFiles() []string {
 	var files []string
 	for _, m := range regexp.MustCompile(`!\[[^\]]*\]\((docs/screenshots/[^)]+\.png)\)`).FindAllStringSubmatch(string(read("README.md")), -1) {
@@ -161,9 +175,10 @@ func build(work, target, arch, version string) {
 		flags += " -X main.releaseVersion=" + version
 	}
 	dest := filepath.Join(root, "bambu-deck.exe")
+	app := ""
 	if target == "darwin" {
 		env = append(env, "CGO_ENABLED=1")
-		app := filepath.Join(root, "BambuDeckLauncher.app")
+		app = filepath.Join(root, appBundleName)
 		dest = filepath.Join(app, "Contents", "MacOS", "bambu-deck")
 		plist := read("tools/release/Info.plist")
 		if version != "" {
@@ -176,20 +191,10 @@ func build(work, target, arch, version string) {
 		flags += " -H=windowsgui"
 	}
 	run(".", env, "go", "build", "-tags=desktop,production", "-trimpath", "-buildvcs=false", "-ldflags="+flags, "-o", dest, "./cmd/bambu-deck")
-	if target == "darwin" {
-		run(".", nil, "codesign", "--force", "--sign", "-", filepath.Join(root, "BambuDeckLauncher.app"))
-	}
-	for _, p := range append(append([]string{"static/favicon.png", localBuilder, "docs/local-extensions.md", "docs/hms.md", hms.SourcePath}, documents...), helpers...) {
+	for _, p := range append(append([]string{"static/favicon.png", localBuilder, "docs/local-extensions.md", "docs/hms.md", "docs/macos.md", hms.SourcePath}, documents...), helpers...) {
 		write(filepath.Join(root, p), read(p))
 	}
-	assets := regexp.MustCompile("[.](js|css|html|svg|woff2?|ttf|png|jpg|webp|ico)$")
-	for _, dir := range []string{"static/element-ui", "static/h5"} {
-		walk(dir, func(p string) {
-			if assets.MatchString(p) || filepath.ToSlash(p) == "static/element-ui/.vite/manifest.json" {
-				write(filepath.Join(root, p), read(p))
-			}
-		})
-	}
+	copyWebAssets(root)
 	for _, p := range []string{"static/element-ui/.vite/manifest.json", "static/h5/index.html"} {
 		if len(read(filepath.Join(root, p))) == 0 {
 			panic(p)
@@ -198,7 +203,7 @@ func build(work, target, arch, version string) {
 	// Include the README's local references in the desktop archives.
 	for _, p := range []string{
 		"CONTRIBUTING.md", "docs/README.md", "docs/api-reference.md", "docs/releasing.md",
-		"docs/webhook.md", "docs/hms.md",
+		"docs/webhook.md", "docs/hms.md", "docs/macos.md",
 		"docs/mcp/README.md", "docs/mcp/state.md", "docs/mcp/tools.md", "docs/mcp/execution.md",
 	} {
 		write(filepath.Join(root, p), read(p))
@@ -206,10 +211,89 @@ func build(work, target, arch, version string) {
 	for _, p := range screenshotFiles() {
 		write(filepath.Join(root, p), read(p))
 	}
-	write(filepath.Join(root, "DEPENDENCY_LICENSES.txt"), notices(env))
+	dependencyNotices := notices(env)
+	write(filepath.Join(root, "DEPENDENCY_LICENSES.txt"), dependencyNotices)
+	if target == "darwin" {
+		resources := filepath.Join(app, "Contents", "Resources")
+		copyWebAssets(resources)
+		for _, p := range append([]string{hms.SourcePath}, helpers...) {
+			write(filepath.Join(resources, p), read(p))
+		}
+		write(filepath.Join(resources, "DEPENDENCY_LICENSES.txt"), dependencyNotices)
+		buildMacIcon(work, name, resources)
+		run(".", nil, "codesign", "--force", "--deep", "--sign", "-", app)
+	}
 	var files []string
 	walk(root, func(p string) { files = append(files, p) })
 	archive(work, name, files, root)
+	if target == "darwin" {
+		packageMac(work, name, app, arch, version)
+	}
+}
+
+func copyWebAssets(base string) {
+	write(filepath.Join(base, "static", "favicon.png"), read("static/favicon.png"))
+	assets := regexp.MustCompile("[.](js|css|html|svg|woff2?|ttf|png|jpg|webp|ico)$")
+	for _, dir := range []string{"static/element-ui", "static/h5"} {
+		walk(dir, func(p string) {
+			if assets.MatchString(p) || filepath.ToSlash(p) == "static/element-ui/.vite/manifest.json" {
+				write(filepath.Join(base, p), read(p))
+			}
+		})
+	}
+}
+
+func buildMacIcon(work, name, resources string) {
+	iconset := filepath.Join(work, name+".iconset")
+	check(os.MkdirAll(iconset, 0o700))
+	defer os.RemoveAll(iconset)
+	for _, icon := range []struct {
+		name string
+		size int
+	}{
+		{"icon_16x16.png", 16}, {"icon_16x16@2x.png", 32},
+		{"icon_32x32.png", 32}, {"icon_32x32@2x.png", 64},
+		{"icon_128x128.png", 128}, {"icon_128x128@2x.png", 256},
+		{"icon_256x256.png", 256}, {"icon_256x256@2x.png", 512},
+		{"icon_512x512.png", 512}, {"icon_512x512@2x.png", 1024},
+	} {
+		size := strconv.Itoa(icon.size)
+		run(".", nil, "sips", "-z", size, size, appIconSource, "--out", filepath.Join(iconset, icon.name))
+	}
+	run(".", nil, "iconutil", "-c", "icns", iconset, "-o", filepath.Join(resources, "AppIcon.icns"))
+}
+
+func packageMac(work, name, app, arch, version string) {
+	dmgStage := filepath.Join(work, name+"-dmg")
+	check(os.MkdirAll(dmgStage, 0o755))
+	run(".", nil, "ditto", app, filepath.Join(dmgStage, appBundleName))
+	check(os.Symlink("/Applications", filepath.Join(dmgStage, "Applications")))
+	dmgWork := filepath.Join(work, name+".dmg")
+	run(".", nil, "hdiutil", "create", "-quiet", "-ov", "-format", "UDZO", "-volname", "Bambu Deck "+arch, "-srcfolder", dmgStage, dmgWork)
+	publishReleaseFile(dmgWork, filepath.Join("release", name+".dmg"))
+
+	pkgRoot := filepath.Join(work, name+"-pkg", "root")
+	check(os.MkdirAll(pkgRoot, 0o755))
+	run(".", nil, "ditto", app, filepath.Join(pkgRoot, appBundleName))
+	pkgWork := filepath.Join(work, name+".pkg")
+	run(".", nil, "pkgbuild", "--root", pkgRoot, "--identifier", "cn.bambudeck.go-launcher",
+		"--version", pkgVersion(version), "--install-location", "/Applications", pkgWork)
+	publishReleaseFile(pkgWork, filepath.Join("release", name+".pkg"))
+}
+
+func pkgVersion(version string) string {
+	numeric := "1.0.0"
+	if version != "" {
+		numeric = strings.FieldsFunc(version, func(r rune) bool { return r == '-' || r == '+' })[0]
+	}
+	buildNumber := "0"
+	if match := regexp.MustCompile(`<key>CFBundleVersion</key><string>([0-9]+)</string>`).FindSubmatch(read("tools/release/Info.plist")); len(match) > 1 {
+		buildNumber = string(match[1])
+	}
+	if buildNumber == "" || buildNumber == "0" {
+		return numeric
+	}
+	return numeric + "." + buildNumber
 }
 
 func publishHMSManifest(version string) {

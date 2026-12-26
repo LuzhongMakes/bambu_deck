@@ -279,7 +279,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/auth/logout", s.handleAuthLogout)
 	s.mux.HandleFunc("/api/auth/session", s.handleAuthSession)
 	s.mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.Dir(s.elementAssetsDir()))))
-	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir(filepath.Join(s.cfg.AppRoot, "static")))))
+	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir(filepath.Join(s.cfg.resourceRoot(), "static")))))
 }
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
@@ -340,7 +340,7 @@ func (s *Server) handleH5(w http.ResponseWriter, r *http.Request) {
 		s.notImplemented(w, r)
 		return
 	}
-	indexPath := filepath.Join(s.cfg.AppRoot, "static", "h5", "index.html")
+	indexPath := filepath.Join(s.cfg.resourceRoot(), "static", "h5", "index.html")
 	if _, err := os.Stat(indexPath); err != nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		setSecurityHeaders(w)
@@ -355,13 +355,14 @@ func (s *Server) handleH5(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"runtime":      "go",
-		"app":          "bambu-deck",
-		"api_contract": goAPIContract,
-		"capabilities": []string{"dashboard", "models", "batch_print", "cloud_cn", "mqtt", "storage", "camera"},
-		"time":         time.Now().Format(time.RFC3339),
-		"app_root":     s.cfg.AppRoot,
+		"ok":            true,
+		"runtime":       "go",
+		"app":           "bambu-deck",
+		"api_contract":  goAPIContract,
+		"capabilities":  []string{"dashboard", "models", "batch_print", "cloud_cn", "mqtt", "storage", "camera"},
+		"time":          time.Now().Format(time.RFC3339),
+		"app_root":      s.cfg.AppRoot,
+		"resource_root": s.cfg.resourceRoot(),
 	})
 }
 
@@ -2170,11 +2171,11 @@ func (s *Server) writeJSON(w http.ResponseWriter, status int, payload map[string
 }
 
 func (s *Server) elementAssetsDir() string {
-	return filepath.Join(s.cfg.AppRoot, "static", "element-ui", "assets")
+	return filepath.Join(s.cfg.resourceRoot(), "static", "element-ui", "assets")
 }
 
 func (s *Server) elementAssets() elementAssets {
-	manifestPath := filepath.Join(s.cfg.AppRoot, "static", "element-ui", ".vite", "manifest.json")
+	manifestPath := filepath.Join(s.cfg.resourceRoot(), "static", "element-ui", ".vite", "manifest.json")
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
 		return elementAssets{}

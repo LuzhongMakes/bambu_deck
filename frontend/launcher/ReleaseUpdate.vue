@@ -47,10 +47,11 @@ function open() {
           <template v-else-if="offer.newer">
             <div class="muted">{{offer.filename}} · {{(offer.size / 1048576).toFixed(1)}} MB</div>
             <template v-if="destination">
-              <strong>新版已准备好，旧版保留在原处</strong>
+              <strong>{{ offer.installed ? '新版已准备好，旧版已备份' : '新版已准备好，旧版保留在原处' }}</strong>
               <div class="notes">{{destination}}</div>
-              <div>请从托盘退出旧启动器，再打开新目录中的程序。不要同时启动两版。回退时使用原目录，两个目录的数据不会自动同步。</div>
-              <button class="green" :disabled="!!working" @click="run('update-folder','打开新目录…')">打开新版目录</button>
+              <div v-if="offer.installed">请从托盘退出旧启动器，再打开新版应用。原应用已保存在应用目录的备份中，数据目录保持不变。</div>
+              <div v-else>请从托盘退出旧启动器，再打开新目录中的程序。不要同时启动两版。回退时使用原目录，两个目录的数据不会自动同步。</div>
+              <button class="green" :disabled="!!working" @click="run('update-folder','打开新版位置…')">{{ offer.installed ? '打开应用目录' : '打开新版目录' }}</button>
             </template>
             <template v-else-if="digest">
               <div class="hash">已核对 SHA-256 · {{digest}}</div>

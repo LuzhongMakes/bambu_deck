@@ -43,7 +43,7 @@ type hmsRelease struct {
 }
 
 func (s *Server) importBundledHMSMappings() {
-	path := filepath.Join(s.cfg.AppRoot, "hms", "hms-zh.json")
+	path := filepath.Join(s.cfg.resourceRoot(), "hms", "hms-zh.json")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return

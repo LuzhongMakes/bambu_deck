@@ -18,7 +18,7 @@ import (
 )
 
 // Official packages set this from the GitHub tag with -ldflags.
-var releaseVersion = "1.0.0-rc.6"
+var releaseVersion = "1.0.0-rc.7"
 
 var buildTime string
 
@@ -124,6 +124,9 @@ func (c *controller) start() error {
 	}
 	exe, e := os.Executable()
 	if e != nil {
+		return c.fail(e)
+	}
+	if e := os.MkdirAll(c.cfg.AppRoot, 0700); e != nil {
 		return c.fail(e)
 	}
 	host, port, _ := net.SplitHostPort(addr)

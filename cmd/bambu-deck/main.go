@@ -44,6 +44,7 @@ func main() {
 	}
 	srv := server.New(cfg)
 	log.Printf("Bambu Deck app root: %s", cfg.AppRoot)
+	log.Printf("Bambu Deck resource root: %s", cfg.ResourceRoot)
 	log.Printf("Bambu Deck database: %s", cfg.DatabasePath)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
