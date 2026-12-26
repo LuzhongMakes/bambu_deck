@@ -4,7 +4,7 @@
 
 ## 生成可升级的发布包
 
-正式出包时从根目录运行 `go run ./tools/release --version vX.Y.Z`，把版本号替换成与 GitHub Release **完全一致**的标签（预发布例如 `v1.0.0-rc.7`）。构建器会将完整版本注入启动器并校验 `hms/hms-zh.json` 的版本与发布标签一致；省略时使用源码默认值。将两套 macOS 的 `.dmg`、`.pkg`、`.zip`，`bambu-deck-windows-amd64.zip`，`bambu-deck-hms-zh.json`、`bambu-deck-source.zip` 和各自的 `.sha256` 作为 Release 附件上传，勿改名。只有 Git 标签不够。不要用源码 ZIP 替代安装包。
+正式出包时从根目录运行 `go run ./tools/release --version vX.Y.Z`，把版本号替换成与 GitHub Release **完全一致**的标签（例如 `v1.0.0`）。构建器会将完整版本注入启动器并校验 `hms/hms-zh.json` 的版本与发布标签一致；省略时使用源码默认值。将两套 macOS 的 `.dmg`、`.pkg`、`.zip`，`bambu-deck-windows-amd64.zip`，`bambu-deck-hms-zh.json`、`bambu-deck-source.zip` 和各自的 `.sha256` 作为 Release 附件上传，勿改名。只有 Git 标签不够。不要用源码 ZIP 替代安装包。
 
 首次缺少依赖时自动执行 npm ci。macOS 主机同时构建 Apple Silicon（arm64）与 Intel（amd64）两套自包含 `.app` 及 Windows x64 包，其他平台构建 Windows x64 包。自包含应用的网页、H5、HMS 清单和切片脚本位于 `Contents/Resources`；DMG 内含应用与「应用程序」快捷方式，PKG 安装到 `/Applications`。ZIP 保留旧版可识别的目录布局并携带同一个自包含应用，用于兼容在线升级和便携使用。macOS 使用系统 codesign 进行临时签名，DMG / PKG 未使用 Developer ID 签名或 Apple 公证。各平台仅一个 Go 入口。输出在 release，构建不会触碰现有安装数据。
 

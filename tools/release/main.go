@@ -315,7 +315,7 @@ func publishHMSManifest(version string) {
 func main() {
 	ui := flag.Bool("ui-only", false, "build Web and H5 only")
 	src := flag.Bool("source-only", false, "create clean source archive only")
-	tag := flag.String("version", "", "release tag, for example v1.0.0-rc.3")
+	tag := flag.String("version", "", "release tag, for example v1.0.0")
 	flag.Parse()
 	version := strings.TrimPrefix(*tag, "v")
 	if *tag != "" && (!regexp.MustCompile(`^\d+\.\d+\.\d+([-+]|$)`).MatchString(version) || !semver.IsValid("v"+version)) {

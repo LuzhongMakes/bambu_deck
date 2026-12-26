@@ -7,7 +7,7 @@
 ```json
 {
   "schema": 1,
-  "version": "v1.0.0-rc.6",
+  "version": "v1.0.0",
   "updated_at": "2026-12-26",
   "mappings": {
     "HMS_0300_1000_0002_0001": {
