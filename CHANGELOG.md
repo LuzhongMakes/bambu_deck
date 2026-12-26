@@ -1,5 +1,11 @@
 # 版本记录
 
+## 1.0.0-rc.5 · 双架构 macOS 安装包
+
+- macOS 安装包同时发布 Apple Silicon（arm64）与 Intel（amd64）版本；发布工具在同一 macOS 主机上构建两套应用并分别签名和生成 SHA-256 校验文件。
+- 启动器控制台在服务已停止时点击「启动服务」会自动保存并应用当前选择的访问范围和端口；运行中修改设置仍使用「应用并重启」。
+- 在线更新继续读取 GitHub Releases 清单，按当前平台匹配并校验安装包，支持 Apple Silicon、Intel macOS 与 Windows x64。
+
 ## 1.0.0-rc.4 · macOS 只读路径启动修复
 
 - 修复 macOS 在 `AppTranslocation` 只读目录启动时无法创建 `data` 的问题。控制台在启动服务前提示选择当前版本完整解压的可信文件夹，检查程序、页面、切片资源和写入权限。

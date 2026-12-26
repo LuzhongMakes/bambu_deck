@@ -18,7 +18,7 @@ import (
 )
 
 // Official packages set this from the GitHub tag with -ldflags.
-var releaseVersion = "1.0.0-rc.4"
+var releaseVersion = "1.0.0-rc.5"
 
 var buildTime string
 

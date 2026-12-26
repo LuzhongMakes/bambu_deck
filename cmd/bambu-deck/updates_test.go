@@ -53,6 +53,23 @@ func TestUpdateVersionAndAssetSelection(t *testing.T) {
 	}
 }
 
+func TestUpdateSelectsBothMacArchitectures(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	assets := []releaseAsset{}
+	for _, platform := range []string{"darwin-arm64", "darwin-amd64", "windows-amd64"} {
+		assets = append(assets, releaseAsset{
+			Name: "bambu-deck-" + platform + ".zip", State: "uploaded", Size: 123, Digest: "sha256:" + digest,
+		})
+	}
+	list := []githubRelease{{Tag: "v1.0.0-rc.5", Prerelease: true, Assets: assets}}
+	for _, platform := range []string{"darwin-arm64", "darwin-amd64", "windows-amd64"} {
+		o, err := selectUpdate(list, "1.0.0-rc.4", platform, true, false)
+		if err != nil || !o.Newer || o.Tag != "v1.0.0-rc.5" || o.Filename != "bambu-deck-"+platform+".zip" || o.Size != 123 || o.digest != digest || o.Problem != "" {
+			t.Fatalf("%s: %+v, %v", platform, o, err)
+		}
+	}
+}
+
 // Entirely synthetic portable release. Files are inert text, never executed.
 func fixturePackage(t *testing.T, folder, extra string) []byte {
 	t.Helper()
