@@ -244,7 +244,9 @@ func main() {
 	write("cmd/bambu-deck/panel/favicon.png", read("static/favicon.png"))
 	source(work)
 	if runtime.GOOS == "darwin" {
-		build(work, "darwin", runtime.GOARCH, version)
+		// Ship both Apple Silicon and Intel launchers regardless of the build host.
+		build(work, "darwin", "arm64", version)
+		build(work, "darwin", "amd64", version)
 	}
 	build(work, "windows", "amd64", version)
 }

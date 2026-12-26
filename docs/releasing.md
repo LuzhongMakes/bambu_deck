@@ -4,9 +4,9 @@
 
 ## 生成可升级的发布包
 
-正式出包时从根目录运行 `go run ./tools/release --version vX.Y.Z`，把版本号替换成与 GitHub Release **完全一致**的标签（预发布例如 `v1.0.0-rc.3`）。构建器会将完整版本注入启动器；省略时使用源码默认值。将 `bambu-deck-darwin-arm64.zip`（或实际 macOS 架构）、`bambu-deck-windows-amd64.zip` 和各自的 `.zip.sha256` 作为 Release 附件上传，勿改名。只有 Git 标签不够。不要用源码 ZIP 替代安装包。
+正式出包时从根目录运行 `go run ./tools/release --version vX.Y.Z`，把版本号替换成与 GitHub Release **完全一致**的标签（预发布例如 `v1.0.0-rc.3`）。构建器会将完整版本注入启动器；省略时使用源码默认值。将 `bambu-deck-darwin-arm64.zip`、`bambu-deck-darwin-amd64.zip`、`bambu-deck-windows-amd64.zip` 和各自的 `.zip.sha256` 作为 Release 附件上传，勿改名。只有 Git 标签不够。不要用源码 ZIP 替代安装包。
 
-首次缺少依赖时自动执行 npm ci。macOS 构建本机应用及 Windows x64 包，其他平台构建 Windows x64 包。macOS 使用系统 codesign 进行本机签名。各平台仅一个 Go 入口。输出在 release，构建不会触碰现有安装数据。
+首次缺少依赖时自动执行 npm ci。macOS 主机同时构建 Apple Silicon（arm64）与 Intel（amd64）两套 macOS 包及 Windows x64 包，其他平台构建 Windows x64 包。macOS 使用系统 codesign 进行临时签名。各平台仅一个 Go 入口。输出在 release，构建不会触碰现有安装数据。
 
 仅界面使用 --ui-only；仅源码使用 --source-only。源码包按目录与文件类型筛选并检查敏感数据，不包含 Git 历史、构建缓存、账号和运行数据。发布前核对第三方授权及 DEPENDENCY_LICENSES.txt 中的 REVIEW 项。使用全新目录解压，检查 /healthz、登录、/ui 和 /h5/。
 

@@ -154,7 +154,7 @@ go run ./tools/release --ui-only
 go run ./cmd/bambu-deck --env=local
 ~~~
 
-运行 go test ./... 测试 Go 代码，npm --prefix frontend run test:toolpath 测试路径解析。go run ./tools/release 生成发布包。详见[发布说明](docs/releasing.md)。
+运行 go test ./... 测试 Go 代码，npm --prefix frontend run test:toolpath 测试路径解析。go run ./tools/release 生成发布包；在 macOS 上会同时生成 Apple Silicon 与 Intel 两套安装包。详见[发布说明](docs/releasing.md)。
 
 ## 项目结构
 
