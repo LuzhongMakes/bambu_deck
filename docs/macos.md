@@ -41,10 +41,11 @@ cp -Rp "/path/to/old/bambu-deck-darwin-amd64/logs" "$HOME/Library/Application Su
 
 ## 在线升级
 
-在「服务控制台 → 检查更新」手动检查 GitHub Releases 清单，下载当前平台 ZIP 并校验 SHA-256；下载、校验与安装阶段会在控制台显示进度条和当前操作说明：
+在「服务控制台 → 检查更新」手动检查 GitHub Releases 清单。下载、校验阶段会在控制台显示进度条和当前操作说明：
 
-- 安装版（`/Applications/BambuDeckLauncher.app` 或其他可写独立位置）停止服务后，把更新包里的自包含 `BambuDeckLauncher.app` 解到应用目录的暂存目录，再将当前应用重命名为 `BambuDeckLauncher.previous-<版本>.app`，把新应用移动到原位置。数据目录不变，退出旧启动器后重新打开应用即可。
-- 便携版保持并排升级：在旧目录旁创建新目录，解压新版本并复制 `data/`、`logs/`，原目录保留用于回退。
-- 应用位于只读 DMG、AppTranslocation 临时目录或当前用户不可写的目录时不能原地替换，会提示改为下载 DMG / PKG 手动安装。
+- macOS 点击下载后弹出系统保存位置选择窗口，确认位置后下载并校验 DMG；校验通过会自动打开 DMG。取消保存窗口不会下载或修改应用。
+- 按界面提示先在菜单栏「停止服务并退出」关闭旧版，再把 DMG 中的 `BambuDeckLauncher.app` 拖入「应用程序」，提示已存在时选择「替换」，最后从「应用程序」重新打开。
+- 应用数据保存在 `~/Library/Application Support/Bambu Deck/`，替换应用不会改动数据。Windows 版仍下载 ZIP 并并排升级。
+- 选择 `.pkg` 时按系统安装器提示安装到 `/Applications`，不需要拖拽；日常应用内更新使用可拖拽的 DMG 流程。
 
-所有下载包在安装前复核 SHA-256；校验失败不会替换应用或复制数据。
+所有下载包在保存前复核 SHA-256；校验失败会删除临时半成品，不打开或替换现有应用。

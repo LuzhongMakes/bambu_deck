@@ -56,7 +56,7 @@ func TestRepositoryManifestIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if manifest.Version != "v1.0.0-rc.8" || len(manifest.Mappings) == 0 {
+	if manifest.Version != "v1.0.0-rc.9" || len(manifest.Mappings) == 0 {
 		t.Fatalf("unexpected repository manifest: %#v", manifest)
 	}
 }

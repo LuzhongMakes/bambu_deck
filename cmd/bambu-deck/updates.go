@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -54,6 +55,7 @@ type updateOffer struct {
 	Size      int64  `json:"size"`
 	Problem   string `json:"problem"`
 	Installed bool   `json:"installed,omitempty"`
+	SaveOpen  bool   `json:"save_and_open,omitempty"`
 	digest    string
 }
 
@@ -99,6 +101,10 @@ func selectUpdate(releases []githubRelease, current, platform string, preview, c
 		return o, nil
 	}
 	o.Filename = "bambu-deck-" + platform + ".zip"
+	if strings.HasPrefix(platform, "darwin-") {
+		o.Filename = "bambu-deck-" + platform + ".dmg"
+		o.SaveOpen = true
+	}
 	var sidecar bool
 	for _, a := range best.Assets {
 		if a.State != "uploaded" {
@@ -140,9 +146,14 @@ type updateSession struct {
 	offer       updateOffer
 	archive     string
 	destination string
+	pickSave    updateSavePicker
 	progressMu  sync.Mutex
 	progress    updateProgress
 }
+
+type updateSavePicker func(defaultName string) (string, error)
+
+var pickUpdateSavePath updateSavePicker
 
 func (u *updateSession) setProgress(action, phase, label string, current, total int64) {
 	if current < 0 {
@@ -266,6 +277,45 @@ func (u *updateSession) check(ctx context.Context, preview bool) (updateOffer, e
 	return selectUpdate(releases, releaseVersion, runtime.GOOS+"-"+runtime.GOARCH, preview, custom)
 }
 
+func (u *updateSession) transferArchive(ctx context.Context, o updateOffer, f *os.File) (updateOffer, error) {
+	endpoint := releaseSite + "/download/" + url.PathEscape(o.Tag) + "/" + o.Filename
+	if o.digest == "" {
+		r, err := u.fetch(ctx, endpoint+".sha256", true)
+		if err != nil {
+			return o, err
+		}
+		buf, err := io.ReadAll(io.LimitReader(r, 1025))
+		r.Close()
+		fields := strings.Fields(string(buf))
+		if err != nil || len(buf) > 1024 || len(fields) != 2 || fields[1] != o.Filename || !validSHA(fields[0]) {
+			return o, errors.New("安装包校验文件无效")
+		}
+		o.digest = strings.ToLower(fields[0])
+	}
+	r, err := u.fetch(ctx, endpoint, true)
+	if err != nil {
+		return o, err
+	}
+	defer r.Close()
+	h := sha256.New()
+	u.setProgress("download", "downloading", "正在下载安装包", 0, o.Size)
+	writer := &updateProgressWriter{
+		writer: io.MultiWriter(f, h),
+		report: func(current int64) {
+			u.setProgress("download", "downloading", "正在下载安装包", current, o.Size)
+		},
+	}
+	n, err := io.Copy(writer, io.LimitReader(r, o.Size+1))
+	if err != nil || n != o.Size {
+		return o, errors.New("安装包下载不完整或大小不匹配")
+	}
+	u.setProgress("download", "verifying", "正在校验 SHA-256", o.Size, o.Size)
+	if hex.EncodeToString(h.Sum(nil)) != o.digest {
+		return o, errors.New("SHA-256 不匹配，已丢弃下载文件")
+	}
+	return o, nil
+}
+
 func (u *updateSession) download(ctx context.Context) (err error) {
 	defer func() {
 		if err != nil {
@@ -277,56 +327,129 @@ func (u *updateSession) download(ctx context.Context) (err error) {
 		return errors.New("请先检查适用的更新")
 	}
 	u.setProgress("download", "preparing", "正在准备下载", 0, o.Size)
-	endpoint := releaseSite + "/download/" + url.PathEscape(o.Tag) + "/" + o.Filename
-	if o.digest == "" {
-		r, err := u.fetch(ctx, endpoint+".sha256", true)
-		if err != nil {
-			return err
-		}
-		buf, err := io.ReadAll(io.LimitReader(r, 1025))
-		r.Close()
-		fields := strings.Fields(string(buf))
-		if err != nil || len(buf) > 1024 || len(fields) != 2 || fields[1] != o.Filename || !validSHA(fields[0]) {
-			return errors.New("安装包校验文件无效")
-		}
-		o.digest = strings.ToLower(fields[0])
-	}
-	r, err := u.fetch(ctx, endpoint, true)
-	if err != nil {
-		return err
-	}
-	defer r.Close()
 	f, err := os.CreateTemp("", "bambu-deck-*.zip")
 	if err != nil {
 		return errors.New("无法创建临时文件")
 	}
+	tempPath := f.Name()
+	keep := false
 	defer func() {
-		if u.archive != f.Name() {
-			_ = os.Remove(f.Name())
+		if !keep {
+			_ = os.Remove(tempPath)
 		}
 	}()
-	h := sha256.New()
-	u.setProgress("download", "downloading", "正在下载安装包", 0, o.Size)
-	writer := &updateProgressWriter{
-		writer: io.MultiWriter(f, h),
-		report: func(current int64) {
-			u.setProgress("download", "downloading", "正在下载安装包", current, o.Size)
-		},
-	}
-	n, err := io.Copy(writer, io.LimitReader(r, o.Size+1))
+	o, err = u.transferArchive(ctx, o, f)
 	closeErr := f.Close()
-	if err != nil || closeErr != nil || n != o.Size {
-		return errors.New("安装包下载不完整或大小不匹配")
+	if err != nil {
+		return err
 	}
-	u.setProgress("download", "verifying", "正在校验 SHA-256", o.Size, o.Size)
-	if hex.EncodeToString(h.Sum(nil)) != o.digest {
-		return errors.New("SHA-256 不匹配，已丢弃下载文件")
+	if closeErr != nil {
+		return errors.New("无法写入临时更新包")
 	}
 	u.clearDownload()
 	u.offer = o
-	u.archive = f.Name()
+	u.archive = tempPath
+	keep = true
 	u.setProgress("download", "ready", "下载完成", o.Size, o.Size)
 	return nil
+}
+
+func isDiskImageOffer(o updateOffer) bool {
+	return strings.EqualFold(filepath.Ext(o.Filename), ".dmg")
+}
+
+func normalizeDiskImagePath(path, filename string) string {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	extension := filepath.Ext(filename)
+	if extension != "" && !strings.EqualFold(filepath.Ext(clean), extension) {
+		clean += extension
+	}
+	return clean
+}
+
+func (u *updateSession) chooseSavePath(defaultName string) (string, error) {
+	picker := u.pickSave
+	if picker == nil {
+		picker = pickUpdateSavePath
+	}
+	if picker == nil {
+		return "", errors.New("当前平台不支持保存文件窗口")
+	}
+	return picker(defaultName)
+}
+
+func (u *updateSession) downloadDiskImage(ctx context.Context, destination string) (err error) {
+	defer func() {
+		if err != nil {
+			u.setProgress("download", "error", "下载或校验失败", 0, 0)
+		}
+	}()
+	o := u.offer
+	if !isDiskImageOffer(o) || !o.Newer || o.Custom || o.Problem != "" || o.Size <= 0 || o.Size > maxArchiveSize {
+		return errors.New("请先检查适用的更新")
+	}
+	target := normalizeDiskImagePath(destination, o.Filename)
+	if target == "" {
+		return errors.New("未选择保存位置")
+	}
+	directory := filepath.Dir(target)
+	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
+		return errors.New("保存目录不存在")
+	}
+	u.setProgress("download", "preparing", "正在准备下载", 0, o.Size)
+	f, err := os.CreateTemp(directory, ".bambu-deck-*.part")
+	if err != nil {
+		return errors.New("无法在所选目录写入安装包")
+	}
+	tempPath := f.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	o, err = u.transferArchive(ctx, o, f)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return errors.New("无法写入安装包")
+	}
+	_ = os.Chmod(tempPath, 0o644)
+	if err := os.Rename(tempPath, target); err != nil {
+		return fmt.Errorf("无法保存安装包：%w", err)
+	}
+	keep = true
+	u.offer = o
+	u.setProgress("download", "ready", "安装包已保存", o.Size, o.Size)
+	return nil
+}
+
+func (u *updateSession) saveAndOpenDiskImage(ctx context.Context, openFile func(string) error) (string, error) {
+	path, err := u.chooseSavePath(u.offer.Filename)
+	if err != nil {
+		u.setProgress("download", "error", "无法打开保存窗口", 0, 0)
+		return "", err
+	}
+	path = normalizeDiskImagePath(path, u.offer.Filename)
+	if path == "" {
+		u.setProgress("", "idle", "", 0, 0)
+		return "", nil
+	}
+	if err := u.downloadDiskImage(ctx, path); err != nil {
+		return "", err
+	}
+	u.destination = filepath.Dir(path)
+	if openFile != nil {
+		if err := openFile(path); err != nil {
+			return "", fmt.Errorf("安装包已保存到 %s，但无法自动打开：%w", path, err)
+		}
+	}
+	return path, nil
 }
 
 // Invoked only by the native webview's /control/ handler. A stale dialog
@@ -368,6 +491,9 @@ func (u *updateSession) handle(c *controller, r *http.Request, openFile, openURL
 		}
 	case "update-download":
 		u.setProgress("download", "preparing", "正在准备下载", 0, u.offer.Size)
+		if isDiskImageOffer(u.offer) && u.offer.SaveOpen {
+			return u.saveAndOpenDiskImage(r.Context(), openFile)
+		}
 		if err := u.download(r.Context()); err != nil {
 			return "", err
 		}

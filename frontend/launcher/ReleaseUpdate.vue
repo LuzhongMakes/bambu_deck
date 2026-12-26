@@ -2,7 +2,7 @@
 import { ref, computed, onUnmounted } from 'vue'
 const props = defineProps({ state:Object, request:Function })
 const visible=ref(false), offer=ref(null), working=ref(''), error=ref('')
-const preview=ref(false), digest=ref(''), destination=ref(''), agreed=ref(false)
+const preview=ref(false), digest=ref(''), destination=ref(''), savedPackage=ref(''), agreed=ref(false)
 const progress=ref(null)
 const ready=computed(()=>props.state.State==='stopped')
 const current=computed(()=>props.state.Version || '')
@@ -20,7 +20,7 @@ function formatBytes(value) {
 async function pollProgress() {
   try {
     const p=JSON.parse(await props.request('update-progress',{}))
-    if (p && p.action) progress.value=p
+    if (p && typeof p==='object') progress.value=p.action ? p : null
   } catch {}
 }
 function stopProgress() {
@@ -38,12 +38,18 @@ async function run(action, label) {
   const tracked=action==='update-download' || action==='update-install'
   if (tracked) { progress.value=null; startProgress() }
   if (action==='update') {
-    offer.value=null; agreed.value=false; digest.value=''; destination.value=''
+    offer.value=null; agreed.value=false; digest.value=''; destination.value=''; savedPackage.value=''
   }
   try {
     const result=await props.request(action,{tag:offer.value?.tag,preview:preview.value,confirm:agreed.value})
     if (action==='update') offer.value=JSON.parse(result)
-    if (action==='update-download') digest.value=result
+    if (action==='update-download') {
+      if (offer.value?.save_and_open) {
+        if (result) savedPackage.value=result
+      } else {
+        digest.value=result
+      }
+    }
     if (action==='update-install') destination.value=result
   } catch (e) { error.value=e.message }
   finally {
@@ -82,7 +88,30 @@ onUnmounted(stopProgress)
           <div v-if="offer.problem" class="warning">{{ offer.problem }}</div>
           <template v-else-if="offer.newer">
             <div class="muted">{{offer.filename}} · {{(offer.size / 1048576).toFixed(1)}} MB</div>
-            <template v-if="destination">
+            <template v-if="offer.save_and_open">
+              <template v-if="savedPackage">
+                <strong>安装包已保存并自动打开</strong>
+                <div class="notes">{{savedPackage}}</div>
+                <div class="install-guide">
+                  <div class="guide-title">请按以下步骤完成更新</div>
+                  <ol>
+                    <li>在菜单栏托盘选择「停止服务并退出」，完全关闭当前 Bambu Deck。</li>
+                    <li>在已打开的 DMG 窗口中，把 <code>BambuDeckLauncher.app</code> 拖到右侧的 <code>Applications</code> 文件夹。</li>
+                    <li>如果提示应用已存在，选择「替换」；完成后从「应用程序」重新打开 Bambu Deck。</li>
+                  </ol>
+                  <small>安装版数据保存在 ~/Library/Application Support/Bambu Deck，替换应用不会修改数据。</small>
+                </div>
+                <div class="row package-actions">
+                  <button :disabled="!!working" @click="run('update-folder','正在打开安装包位置…')">打开所在目录</button>
+                  <button :disabled="!!working" @click="run('update-download','正在重新保存并打开…')">重新保存</button>
+                </div>
+              </template>
+              <template v-else>
+                <div>点击后会弹出保存位置选择窗口。下载并校验完成后会自动打开 DMG 安装镜像，请先退出旧版应用，再把应用拖拽到 Applications。</div>
+                <button class="green" :disabled="!!working" @click="run('update-download','正在准备保存安装包…')">下载并保存安装包</button>
+              </template>
+            </template>
+            <template v-else-if="destination">
               <strong>{{ offer.installed ? '新版已准备好，旧版已备份' : '新版已准备好，旧版保留在原处' }}</strong>
               <div class="notes">{{destination}}</div>
               <div v-if="offer.installed">请从托盘退出旧启动器，再打开新版应用。原应用已保存在应用目录的备份中，数据目录保持不变。</div>
@@ -141,4 +170,9 @@ label{margin:0;cursor:pointer}input[type=checkbox]{width:16px;height:16px;accent
 .progress.indeterminate .progress-fill{width:35%;animation:update-indeterminate 1.1s ease-in-out infinite}
 .progress-detail{color:#5d746a;font-size:12px;font-variant-numeric:tabular-nums}
 @keyframes update-indeterminate{0%{transform:translateX(-120%)}100%{transform:translateX(320%)}}
+.install-guide{display:grid;gap:8px;padding:12px;border:1px solid #cfe0d8;border-radius:8px;background:#f2f8f5}
+.guide-title{color:#173c2f;font-weight:800}.install-guide ol{display:grid;gap:6px;margin:0;padding-left:20px}
+.install-guide li{color:#27463a;font-size:13px;line-height:1.5}.install-guide small{color:#5d746a;font-size:12px;line-height:1.5}
+.install-guide code{padding:1px 5px;border-radius:4px;background:#e2eee8;color:#173c2f;font:12px Menlo,Consolas,monospace;overflow-wrap:anywhere}
+.package-actions{flex-wrap:wrap;justify-content:flex-start;gap:8px}
 </style>

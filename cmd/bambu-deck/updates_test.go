@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -57,14 +56,25 @@ func TestUpdateSelectsBothMacArchitectures(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	assets := []releaseAsset{}
 	for _, platform := range []string{"darwin-arm64", "darwin-amd64", "windows-amd64"} {
+		name := "bambu-deck-" + platform + ".zip"
+		if strings.HasPrefix(platform, "darwin-") {
+			name = "bambu-deck-" + platform + ".dmg"
+			assets = append(assets, releaseAsset{Name: "bambu-deck-" + platform + ".zip", State: "uploaded", Size: 100, Digest: "sha256:" + digest})
+		}
 		assets = append(assets, releaseAsset{
-			Name: "bambu-deck-" + platform + ".zip", State: "uploaded", Size: 123, Digest: "sha256:" + digest,
+			Name: name, State: "uploaded", Size: 123, Digest: "sha256:" + digest,
 		})
 	}
 	list := []githubRelease{{Tag: "v1.0.0-rc.5", Prerelease: true, Assets: assets}}
 	for _, platform := range []string{"darwin-arm64", "darwin-amd64", "windows-amd64"} {
 		o, err := selectUpdate(list, "1.0.0-rc.4", platform, true, false)
-		if err != nil || !o.Newer || o.Tag != "v1.0.0-rc.5" || o.Filename != "bambu-deck-"+platform+".zip" || o.Size != 123 || o.digest != digest || o.Problem != "" {
+		wantFilename := "bambu-deck-" + platform + ".zip"
+		wantSaveOpen := false
+		if strings.HasPrefix(platform, "darwin-") {
+			wantFilename = "bambu-deck-" + platform + ".dmg"
+			wantSaveOpen = true
+		}
+		if err != nil || !o.Newer || o.Tag != "v1.0.0-rc.5" || o.Filename != wantFilename || o.SaveOpen != wantSaveOpen || o.Size != 123 || o.digest != digest || o.Problem != "" {
 			t.Fatalf("%s: %+v, %v", platform, o, err)
 		}
 	}
@@ -252,19 +262,16 @@ func TestUpdateDownloadAndInstall(t *testing.T) {
 			filename := folder + ".zip"
 			raw := fixturePackage(t, folder, "")
 			sum := fmt.Sprintf("%x", sha256.Sum256(raw))
-			digest := "sha256:" + sum
-			if sidecar {
-				digest = ""
-			}
-			meta := fmt.Sprintf(`[{"tag_name":"v3.1.0","assets":[{"name":%q,"size":%d,"digest":%q,"state":"uploaded","browser_download_url":"https://ignored.invalid/file"},{"name":%q,"state":"uploaded"}]}]`, filename, len(raw), digest, filename+".sha256")
 			asset := releaseSite + "/download/v3.1.0/" + filename
-			u := updateSession{transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
+			offerDigest := sum
+			if sidecar {
+				offerDigest = ""
+			}
+			u := updateSession{offer: updateOffer{Tag: "v3.1.0", Filename: filename, Size: int64(len(raw)), digest: offerDigest, Newer: true}, transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
 				if r.Method != "GET" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
 					t.Fatal("unexpected credentials")
 				}
 				switch r.URL.String() {
-				case releaseAPI:
-					return fakeResponse(200, []byte(meta)), nil
 				case asset + ".sha256":
 					if !sidecar {
 						t.Fatal("unneeded sidecar")
@@ -289,10 +296,6 @@ func TestUpdateDownloadAndInstall(t *testing.T) {
 					t.Fatal(action, err)
 				}
 				return result
-			}
-			var info updateOffer
-			if json.Unmarshal([]byte(call("update", "{}", false)), &info) != nil || !info.Newer || info.Filename != filename {
-				t.Fatal(info)
 			}
 			const accepted = `{"tag":"v3.1.0","confirm":true}`
 			call("update-download", `{"tag":"v3.0.0"}`, true)
@@ -328,6 +331,81 @@ func TestUpdateDownloadAndInstall(t *testing.T) {
 			}
 			call("update-install", accepted, true)
 		})
+	}
+}
+
+func TestMacDiskImageSaveAndOpen(t *testing.T) {
+	for _, sidecar := range []bool{false, true} {
+		t.Run(fmt.Sprint("sidecar=", sidecar), func(t *testing.T) {
+			raw := []byte("synthetic-dmg-archive")
+			sum := fmt.Sprintf("%x", sha256.Sum256(raw))
+			folder := "bambu-deck-darwin-" + runtime.GOARCH
+			filename := folder + ".dmg"
+			asset := releaseSite + "/download/v3.1.0/" + filename
+			digest := sum
+			if sidecar {
+				digest = ""
+			}
+			u := updateSession{
+				offer: updateOffer{Tag: "v3.1.0", Filename: filename, Size: int64(len(raw)), digest: digest, Newer: true, SaveOpen: true},
+				pickSave: func(defaultName string) (string, error) {
+					if defaultName != filename {
+						t.Fatalf("unexpected default name: %q", defaultName)
+					}
+					return filepath.Join(t.TempDir(), "chosen-update"), nil
+				},
+				transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
+					switch r.URL.String() {
+					case asset + ".sha256":
+						if !sidecar {
+							t.Fatal("unneeded sidecar")
+						}
+						return fakeResponse(200, []byte(sum+"  "+filename+"\n")), nil
+					case asset:
+						resp := fakeResponse(302, nil)
+						resp.Header.Set("Location", "https://release-assets.githubusercontent.com/fixture")
+						return resp, nil
+					case "https://release-assets.githubusercontent.com/fixture":
+						return fakeResponse(200, raw), nil
+					}
+					t.Fatalf("unexpected endpoint: %s", r.URL)
+					return nil, nil
+				}),
+			}
+			defer u.close()
+			opened := ""
+			req := httptest.NewRequest("POST", "/control/update-download", strings.NewReader(`{"tag":"v3.1.0"}`))
+			result, err := u.handle(nil, req, func(path string) error { opened = path; return nil }, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result == "" || opened != result || filepath.Ext(result) != ".dmg" {
+				t.Fatalf("unexpected save/open result: result=%q opened=%q", result, opened)
+			}
+			if data, err := os.ReadFile(result); err != nil || string(data) != string(raw) {
+				t.Fatalf("saved dmg mismatch: %v", err)
+			}
+			if u.destination != filepath.Dir(result) {
+				t.Fatalf("unexpected destination: %q", u.destination)
+			}
+			progress := u.progressSnapshot()
+			if progress.Action != "download" || progress.Phase != "ready" || progress.Percent != 100 {
+				t.Fatalf("unexpected disk image progress: %#v", progress)
+			}
+		})
+	}
+}
+
+func TestMacDiskImageSaveCancelled(t *testing.T) {
+	u := updateSession{
+		offer:    updateOffer{Tag: "v3.1.0", Filename: "bambu-deck-darwin-amd64.dmg", Size: 10, digest: strings.Repeat("a", 64), Newer: true, SaveOpen: true},
+		pickSave: func(string) (string, error) { return "", nil },
+	}
+	opened := false
+	req := httptest.NewRequest("POST", "/control/update-download", strings.NewReader(`{"tag":"v3.1.0"}`))
+	result, err := u.handle(nil, req, func(string) error { opened = true; return nil }, nil)
+	if err != nil || result != "" || opened {
+		t.Fatalf("cancel save produced an action: result=%q opened=%v err=%v", result, opened, err)
 	}
 }
 
