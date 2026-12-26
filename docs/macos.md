@@ -41,7 +41,7 @@ cp -Rp "/path/to/old/bambu-deck-darwin-amd64/logs" "$HOME/Library/Application Su
 
 ## 在线升级
 
-在「服务控制台 → 检查更新」手动检查 GitHub Releases 清单，下载当前平台 ZIP 并校验 SHA-256：
+在「服务控制台 → 检查更新」手动检查 GitHub Releases 清单，下载当前平台 ZIP 并校验 SHA-256；下载、校验与安装阶段会在控制台显示进度条和当前操作说明：
 
 - 安装版（`/Applications/BambuDeckLauncher.app` 或其他可写独立位置）停止服务后，把更新包里的自包含 `BambuDeckLauncher.app` 解到应用目录的暂存目录，再将当前应用重命名为 `BambuDeckLauncher.previous-<版本>.app`，把新应用移动到原位置。数据目录不变，退出旧启动器后重新打开应用即可。
 - 便携版保持并排升级：在旧目录旁创建新目录，解压新版本并复制 `data/`、`logs/`，原目录保留用于回退。

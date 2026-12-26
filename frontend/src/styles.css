@@ -21,6 +21,7 @@ body {
   display: flex;
   align-items: center;
   gap: 18px;
+  height: auto;
   min-height: 76px;
   padding: 10px 22px;
   border-bottom: 1px solid rgba(56, 189, 248, 0.28);
@@ -102,7 +103,16 @@ body {
   font-weight: 800;
 }
 
+.shell-nav-shell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .shell-nav {
+  width: 100%;
   flex: 1 1 auto;
   display: flex;
   align-items: center;
@@ -114,11 +124,26 @@ body {
   background: rgba(15, 23, 42, 0.54);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 28px rgba(2, 6, 23, 0.16);
   overflow-x: auto;
-  scrollbar-width: none;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(125, 211, 252, 0.55) rgba(15, 23, 42, 0.36);
+  -webkit-overflow-scrolling: touch;
 }
 
 .shell-nav::-webkit-scrollbar {
-  display: none;
+  display: block;
+  height: 6px;
+}
+
+.shell-nav::-webkit-scrollbar-track {
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.36);
+}
+
+.shell-nav::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(125, 211, 252, 0.55);
 }
 
 .shell-nav-item {
@@ -127,7 +152,8 @@ body {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-width: 138px;
+  flex: 1 0 auto;
+  min-width: 128px;
   height: 44px;
   padding: 0 16px;
   border: 1px solid rgba(148, 163, 184, 0.3);
@@ -139,6 +165,7 @@ body {
   font-weight: 800;
   letter-spacing: 0;
   transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, color 0.18s ease, transform 0.18s ease;
+  white-space: nowrap;
 }
 
 .shell-nav-item:hover {
@@ -167,6 +194,32 @@ body {
 
 .shell-nav-icon .el-icon {
   font-size: 15px;
+}
+
+.shell-nav-arrow {
+  display: grid;
+  place-items: center;
+  flex: 0 0 34px;
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid rgba(125, 211, 252, 0.4);
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.86);
+  box-shadow: 0 4px 14px rgba(2, 6, 23, 0.22);
+  color: #e0f2fe;
+}
+
+.shell-nav-arrow:hover:not(:disabled) {
+  border-color: #67e8f9;
+  background: rgba(14, 116, 144, 0.9);
+  color: #fff;
+}
+
+.shell-nav-arrow .el-icon {
+  font-size: 17px;
 }
 
 .header-actions {
@@ -7265,6 +7318,30 @@ button.snapshot-empty {
   font-size: 11px;
 }
 
+@media (max-width: 1439px) {
+  .shell-header {
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    padding-bottom: 12px;
+  }
+
+  .brand-block {
+    flex: 1 1 300px;
+    min-width: 0;
+  }
+
+  .header-actions {
+    flex: 0 0 auto;
+    margin-left: auto;
+  }
+
+  .shell-nav-shell {
+    order: 3;
+    flex: 1 0 100%;
+    width: 100%;
+  }
+}
+
 @media (max-width: 780px) {
   .shell-header {
     height: auto;
@@ -7276,6 +7353,7 @@ button.snapshot-empty {
 
   .brand-block {
     width: 100%;
+    flex: 0 0 auto;
     min-width: 0;
     padding: 14px 0 12px;
     border-right: 0;
@@ -7290,23 +7368,32 @@ button.snapshot-empty {
     height: 3px;
   }
 
+  .shell-nav-shell {
+    order: 2;
+    width: 100%;
+    flex: 0 0 auto;
+  }
+
   .shell-nav {
     width: 100%;
     padding: 7px;
   }
 
   .shell-nav-item {
-    flex: 1 1 0;
-    min-width: 110px;
+    flex: 1 0 auto;
+    min-width: 120px;
     height: 42px;
     padding: 0 10px;
     font-size: 13px;
   }
 
   .header-actions {
+    order: 3;
     width: 100%;
     justify-content: flex-start;
-    padding-top: 10px;
+    flex-wrap: wrap;
+    padding-top: 0;
+    white-space: normal;
   }
 
   .shell-main {

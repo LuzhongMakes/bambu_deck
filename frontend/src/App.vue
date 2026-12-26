@@ -788,6 +788,11 @@ function initialActiveView(): ActiveView {
 }
 
 const activeView = ref<ActiveView>(initialActiveView());
+const shellNav = ref<HTMLElement | null>(null);
+const shellNavOverflow = ref(false);
+const shellNavCanLeft = ref(false);
+const shellNavCanRight = ref(false);
+let shellNavResizeObserver: ResizeObserver | null = null;
 const printers = ref<DashboardPrinter[]>([]);
 const dashboardGroups = ref<DashboardGroup[]>([]);
 const selectedDashboardGroup = ref("__all__");
@@ -1785,6 +1790,59 @@ function selectView(index: string, options: { updateHash?: boolean; replaceHash?
 
 function syncViewFromHash() {
   selectView(window.location.hash || "dashboard", { updateHash: false });
+}
+
+function updateShellNavScroll() {
+  const nav = shellNav.value;
+  if (!nav) {
+    shellNavOverflow.value = false;
+    shellNavCanLeft.value = false;
+    shellNavCanRight.value = false;
+    return;
+  }
+  const max = Math.max(0, nav.scrollWidth - nav.clientWidth);
+  shellNavOverflow.value = max > 2;
+  shellNavCanLeft.value = nav.scrollLeft > 2;
+  shellNavCanRight.value = nav.scrollLeft < max - 2;
+}
+
+function scrollShellNav(direction: number) {
+  const nav = shellNav.value;
+  if (!nav) return;
+  const distance = Math.max(180, Math.floor(nav.clientWidth * 0.72));
+  nav.scrollBy({ left: direction * distance, behavior: "smooth" });
+}
+
+function handleShellNavWheel(event: WheelEvent) {
+  const nav = shellNav.value;
+  if (!nav || nav.scrollWidth <= nav.clientWidth + 1) return;
+  if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+  nav.scrollLeft += event.deltaY;
+  event.preventDefault();
+}
+
+function revealActiveShellNav() {
+  const nav = shellNav.value;
+  const active = nav?.querySelector<HTMLElement>(".shell-nav-item.active");
+  if (!nav || !active) return;
+  const navRect = nav.getBoundingClientRect();
+  const activeRect = active.getBoundingClientRect();
+  if (activeRect.left < navRect.left + 8) {
+    nav.scrollBy({ left: activeRect.left - navRect.left - 12, behavior: "smooth" });
+  } else if (activeRect.right > navRect.right - 8) {
+    nav.scrollBy({ left: activeRect.right - navRect.right + 12, behavior: "smooth" });
+  }
+}
+
+async function syncShellNavPosition(revealActive: boolean) {
+  updateShellNavScroll();
+  await nextTick();
+  updateShellNavScroll();
+  if (revealActive) {
+    revealActiveShellNav();
+    await nextTick();
+    updateShellNavScroll();
+  }
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -7887,6 +7945,7 @@ onMounted(() => {
   window.addEventListener("click", closeSlicerInstanceContextMenu);
   window.addEventListener("resize", closeModelContextMenu);
   window.addEventListener("resize", closeSlicerInstanceContextMenu);
+  window.addEventListener("resize", updateShellNavScroll);
   window.addEventListener("scroll", closeModelContextMenu, true);
   window.addEventListener("scroll", closeSlicerInstanceContextMenu, true);
   window.addEventListener("keydown", handleModelContextMenuKeydown);
@@ -7906,6 +7965,14 @@ onMounted(() => {
   scheduleSnapshotRefresh();
   scheduleDashboardEnterRefresh();
   setupCloudCameraObserver();
+  updateShellNavScroll();
+  if (typeof ResizeObserver !== "undefined" && shellNav.value) {
+    shellNavResizeObserver = new ResizeObserver(() => updateShellNavScroll());
+    shellNavResizeObserver.observe(shellNav.value);
+  }
+  void nextTick(async () => {
+    await syncShellNavPosition(true);
+  });
 });
 
 onBeforeUnmount(() => {
@@ -7923,6 +7990,9 @@ onBeforeUnmount(() => {
   window.removeEventListener("click", closeSlicerInstanceContextMenu);
   window.removeEventListener("resize", closeModelContextMenu);
   window.removeEventListener("resize", closeSlicerInstanceContextMenu);
+  window.removeEventListener("resize", updateShellNavScroll);
+  shellNavResizeObserver?.disconnect();
+  shellNavResizeObserver = null;
   window.removeEventListener("scroll", closeModelContextMenu, true);
   window.removeEventListener("scroll", closeSlicerInstanceContextMenu, true);
   window.removeEventListener("keydown", handleModelContextMenuKeydown);
@@ -7962,6 +8032,12 @@ watch(pageDashboardColumns, (value) => savePageCardColumns(PAGE_DASHBOARD_COLUMN
 watch(activeSlicerManifest, scheduleSlicerAutosave, { deep: true });
 
 watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
+
+watch(activeView, () => {
+  void nextTick(async () => {
+    await syncShellNavPosition(true);
+  });
+});
 </script>
 
 <template>
@@ -7980,7 +8056,11 @@ watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
           <span>Bambu Deck</span>
         </div>
       </a>
-      <nav class="shell-nav" aria-label="主导航">
+      <div class="shell-nav-shell">
+        <button v-show="shellNavOverflow && shellNavCanLeft" class="shell-nav-arrow" type="button" aria-label="向左滚动主导航" @click="scrollShellNav(-1)">
+          <el-icon><ArrowLeft /></el-icon>
+        </button>
+        <nav ref="shellNav" class="shell-nav" aria-label="主导航" @scroll.passive="updateShellNavScroll" @wheel="handleShellNavWheel">
         <button
           class="shell-nav-item"
           :class="{ active: activeView === 'overview' }"
@@ -8031,7 +8111,11 @@ watch(slicerIncludeDeleted, () => loadSlicerWorkspace());
           <span class="shell-nav-icon"><el-icon><Key /></el-icon></span>
           <span>账号与导入</span>
         </button>
-      </nav>
+        </nav>
+        <button v-show="shellNavOverflow && shellNavCanRight" class="shell-nav-arrow" type="button" aria-label="向右滚动主导航" @click="scrollShellNav(1)">
+          <el-icon><ArrowRight /></el-icon>
+        </button>
+      </div>
       <div class="header-actions">
         <el-tag effect="dark" round>{{ headerSessionLabel }}</el-tag>
         <el-button plain :disabled="!lastResult" @click="resultDrawerVisible = true">最近操作</el-button>

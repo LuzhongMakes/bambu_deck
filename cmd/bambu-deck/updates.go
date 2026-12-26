@@ -57,6 +57,15 @@ type updateOffer struct {
 	digest    string
 }
 
+type updateProgress struct {
+	Action  string `json:"action"`
+	Phase   string `json:"phase"`
+	Label   string `json:"label"`
+	Current int64  `json:"current"`
+	Total   int64  `json:"total"`
+	Percent int    `json:"percent"`
+}
+
 func selectUpdate(releases []githubRelease, current, platform string, preview, custom bool) (updateOffer, error) {
 	var best githubRelease
 	bestVersion := ""
@@ -131,6 +140,50 @@ type updateSession struct {
 	offer       updateOffer
 	archive     string
 	destination string
+	progressMu  sync.Mutex
+	progress    updateProgress
+}
+
+func (u *updateSession) setProgress(action, phase, label string, current, total int64) {
+	if current < 0 {
+		current = 0
+	}
+	if total < 0 {
+		total = 0
+	}
+	if total > 0 && current > total {
+		current = total
+	}
+	percent := -1
+	if total > 0 {
+		percent = int(current * 100 / total)
+	}
+	u.progressMu.Lock()
+	u.progress = updateProgress{Action: action, Phase: phase, Label: label, Current: current, Total: total, Percent: percent}
+	u.progressMu.Unlock()
+}
+
+func (u *updateSession) progressSnapshot() updateProgress {
+	u.progressMu.Lock()
+	defer u.progressMu.Unlock()
+	return u.progress
+}
+
+type updateProgressWriter struct {
+	writer  io.Writer
+	current int64
+	report  func(int64)
+}
+
+func (w *updateProgressWriter) Write(data []byte) (int, error) {
+	n, err := w.writer.Write(data)
+	if n > 0 {
+		w.current += int64(n)
+		if w.report != nil {
+			w.report(w.current)
+		}
+	}
+	return n, err
 }
 
 func (u *updateSession) clearDownload() {
@@ -213,11 +266,17 @@ func (u *updateSession) check(ctx context.Context, preview bool) (updateOffer, e
 	return selectUpdate(releases, releaseVersion, runtime.GOOS+"-"+runtime.GOARCH, preview, custom)
 }
 
-func (u *updateSession) download(ctx context.Context) error {
+func (u *updateSession) download(ctx context.Context) (err error) {
+	defer func() {
+		if err != nil {
+			u.setProgress("download", "error", "下载或校验失败", 0, 0)
+		}
+	}()
 	o := u.offer
 	if !o.Newer || o.Custom || o.Problem != "" || o.Size <= 0 || o.Size > maxArchiveSize {
 		return errors.New("请先检查适用的更新")
 	}
+	u.setProgress("download", "preparing", "正在准备下载", 0, o.Size)
 	endpoint := releaseSite + "/download/" + url.PathEscape(o.Tag) + "/" + o.Filename
 	if o.digest == "" {
 		r, err := u.fetch(ctx, endpoint+".sha256", true)
@@ -247,17 +306,26 @@ func (u *updateSession) download(ctx context.Context) error {
 		}
 	}()
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(r, o.Size+1))
+	u.setProgress("download", "downloading", "正在下载安装包", 0, o.Size)
+	writer := &updateProgressWriter{
+		writer: io.MultiWriter(f, h),
+		report: func(current int64) {
+			u.setProgress("download", "downloading", "正在下载安装包", current, o.Size)
+		},
+	}
+	n, err := io.Copy(writer, io.LimitReader(r, o.Size+1))
 	closeErr := f.Close()
 	if err != nil || closeErr != nil || n != o.Size {
 		return errors.New("安装包下载不完整或大小不匹配")
 	}
+	u.setProgress("download", "verifying", "正在校验 SHA-256", o.Size, o.Size)
 	if hex.EncodeToString(h.Sum(nil)) != o.digest {
 		return errors.New("SHA-256 不匹配，已丢弃下载文件")
 	}
 	u.clearDownload()
 	u.offer = o
 	u.archive = f.Name()
+	u.setProgress("download", "ready", "下载完成", o.Size, o.Size)
 	return nil
 }
 
@@ -280,6 +348,7 @@ func (u *updateSession) handle(c *controller, r *http.Request, openFile, openURL
 		u.clearDownload()
 		u.offer = updateOffer{}
 		u.destination = ""
+		u.setProgress("", "idle", "", 0, 0)
 		o, err := u.check(r.Context(), input.Preview)
 		if err != nil {
 			return "", err
@@ -298,12 +367,14 @@ func (u *updateSession) handle(c *controller, r *http.Request, openFile, openURL
 			return "", openURL(releaseSite + "/tag/" + url.PathEscape(u.offer.Tag))
 		}
 	case "update-download":
+		u.setProgress("download", "preparing", "正在准备下载", 0, u.offer.Size)
 		if err := u.download(r.Context()); err != nil {
 			return "", err
 		}
 		return u.offer.digest, nil
 	case "update-install":
 		if input.Confirm {
+			u.setProgress("install", "preparing", "正在准备安装", 0, 0)
 			return u.install(c)
 		}
 	case "update-folder":

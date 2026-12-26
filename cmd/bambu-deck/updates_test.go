@@ -299,11 +299,19 @@ func TestUpdateDownloadAndInstall(t *testing.T) {
 			if call("update-download", accepted, false) != sum {
 				t.Fatal("digest mismatch")
 			}
+			progress := u.progressSnapshot()
+			if progress.Action != "download" || progress.Phase != "ready" || progress.Percent != 100 || progress.Current != int64(len(raw)) || progress.Total != int64(len(raw)) {
+				t.Fatalf("download progress not completed: %#v", progress)
+			}
 			call("update-install", `{"tag":"v3.1.0"}`, true)
 			c.view.State = "running"
 			call("update-install", accepted, true)
 			c.view.State = "stopped"
 			path := call("update-install", accepted, false)
+			progress = u.progressSnapshot()
+			if progress.Action != "install" || progress.Phase != "ready" || progress.Percent != 100 {
+				t.Fatalf("install progress not completed: %#v", progress)
+			}
 			if path == c.cfg.AppRoot || filepath.Dir(path) != filepath.Dir(c.cfg.AppRoot) {
 				t.Fatal(path)
 			}
@@ -320,6 +328,27 @@ func TestUpdateDownloadAndInstall(t *testing.T) {
 			}
 			call("update-install", accepted, true)
 		})
+	}
+}
+
+func TestUpdateProgressTracksBytesAndClampsPercent(t *testing.T) {
+	var session updateSession
+	session.setProgress("download", "downloading", "正在下载安装包", 50, 100)
+	if progress := session.progressSnapshot(); progress.Percent != 50 || progress.Current != 50 || progress.Total != 100 {
+		t.Fatalf("unexpected progress: %#v", progress)
+	}
+	session.setProgress("download", "downloading", "正在下载安装包", 150, 100)
+	if progress := session.progressSnapshot(); progress.Percent != 100 || progress.Current != 100 {
+		t.Fatalf("progress was not clamped: %#v", progress)
+	}
+	session.setProgress("install", "preparing", "正在安装", 0, 0)
+	if progress := session.progressSnapshot(); progress.Percent != -1 {
+		t.Fatalf("indeterminate progress should report -1: %#v", progress)
+	}
+	var reported int64
+	writer := &updateProgressWriter{writer: io.Discard, report: func(current int64) { reported = current }}
+	if n, err := writer.Write([]byte("hello")); err != nil || n != 5 || reported != 5 {
+		t.Fatalf("progress writer failed: n=%d reported=%d err=%v", n, reported, err)
 	}
 }
 

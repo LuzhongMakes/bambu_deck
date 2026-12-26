@@ -103,6 +103,10 @@ func launch() error {
 			}
 		case "update", "update-release", "update-download", "update-install", "update-folder":
 			msg, e = updates.handle(c, r, app.Browser.OpenFile, app.Browser.OpenURL)
+		case "update-progress":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(updates.progressSnapshot())
+			return
 		case "copy":
 			var text string
 			if e = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&text); e == nil && !app.Clipboard.SetText(text) {

@@ -1,14 +1,42 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 const props = defineProps({ state:Object, request:Function })
 const visible=ref(false), offer=ref(null), working=ref(''), error=ref('')
 const preview=ref(false), digest=ref(''), destination=ref(''), agreed=ref(false)
+const progress=ref(null)
 const ready=computed(()=>props.state.State==='stopped')
 const current=computed(()=>props.state.Version || '')
+const progressPercent=computed(()=>{
+  const p=progress.value
+  if (!p || typeof p.percent !== 'number' || p.percent < 0) return null
+  return Math.max(0, Math.min(100, Math.round(p.percent)))
+})
+let progressTimer=null
+function formatBytes(value) {
+  const n=Number(value)||0
+  if (n >= 1073741824) return `${(n/1073741824).toFixed(2)} GB`
+  return `${(n/1048576).toFixed(1)} MB`
+}
+async function pollProgress() {
+  try {
+    const p=JSON.parse(await props.request('update-progress',{}))
+    if (p && p.action) progress.value=p
+  } catch {}
+}
+function stopProgress() {
+  if (progressTimer) { clearInterval(progressTimer); progressTimer=null }
+}
+function startProgress() {
+  stopProgress()
+  void pollProgress()
+  progressTimer=setInterval(pollProgress,200)
+}
 async function run(action, label) {
   if (working.value) return
   error.value=''
   working.value=label
+  const tracked=action==='update-download' || action==='update-install'
+  if (tracked) { progress.value=null; startProgress() }
   if (action==='update') {
     offer.value=null; agreed.value=false; digest.value=''; destination.value=''
   }
@@ -18,7 +46,14 @@ async function run(action, label) {
     if (action==='update-download') digest.value=result
     if (action==='update-install') destination.value=result
   } catch (e) { error.value=e.message }
-  finally { working.value='' }
+  finally {
+    if (tracked) {
+      await pollProgress()
+      stopProgress()
+      progress.value=null
+    }
+    working.value=''
+  }
 }
 function check() { return run('update','正在读取版本清单…') }
 function open() {
@@ -28,6 +63,7 @@ function open() {
     check()
   }
 }
+onUnmounted(stopProgress)
 </script>
 <template>
   <button @click="open">{{ destination ? '新版已就绪' : digest ? '继续升级' : '检查更新' }}</button>
@@ -69,7 +105,24 @@ function open() {
             </template>
           </template>
         </template>
-        <div v-if="working" role="status">{{ working }}</div><div v-if="error" role="alert" class="warning">{{error}}</div>
+        <div
+          v-if="working && progress && progress.action && progress.label"
+          class="progress"
+          :class="{ indeterminate: progressPercent === null }"
+          role="progressbar"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-valuenow="progressPercent === null ? undefined : progressPercent"
+        >
+          <div class="progress-head">
+            <span class="progress-title">{{ progress.label }}</span>
+            <span v-if="progressPercent !== null">{{ progressPercent }}%</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" :style="progressPercent !== null ? { width: progressPercent + '%' } : {}"></div></div>
+          <div v-if="progress.total > 0" class="progress-detail">{{ formatBytes(progress.current) }} / {{ formatBytes(progress.total) }}</div>
+        </div>
+        <div v-if="working && !(progress && progress.action && progress.label)" role="status">{{ working }}</div>
+        <div v-if="error" role="alert" class="warning">{{error}}</div>
       </div>
     </div>
   </Teleport>
@@ -80,4 +133,12 @@ function open() {
 .upgrade strong{font-size:17px}.muted{color:#526860;font-size:13px}.notes,.warning,.hash{padding:10px 12px;border-radius:7px;user-select:text}
 .notes{white-space:pre-wrap;max-height:144px;overflow:auto;background:#f0f4f3}.warning{background:#fff2d9;color:#875316}.hash,.badge{background:#e3f6eb;color:#086742;font-size:12px}.badge{padding:2px 6px;border-radius:5px}
 label{margin:0;cursor:pointer}input[type=checkbox]{width:16px;height:16px;accent-color:#087b50}
+.progress{display:grid;gap:7px;padding:11px 12px;border:1px solid #cfe0d8;border-radius:8px;background:#f2f8f5}
+.progress-head{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;color:#173c2f}
+.progress-title{min-width:0;font-weight:800;overflow-wrap:anywhere}.progress-head>span:last-child{flex:none;color:#087348;font-weight:800;font-variant-numeric:tabular-nums}
+.progress-track{height:8px;overflow:hidden;border-radius:999px;background:#d9e8e1}
+.progress-fill{width:0;height:100%;border-radius:inherit;background:linear-gradient(90deg,#087b50,#0ea5e9);transition:width .18s ease}
+.progress.indeterminate .progress-fill{width:35%;animation:update-indeterminate 1.1s ease-in-out infinite}
+.progress-detail{color:#5d746a;font-size:12px;font-variant-numeric:tabular-nums}
+@keyframes update-indeterminate{0%{transform:translateX(-120%)}100%{transform:translateX(320%)}}
 </style>

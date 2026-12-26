@@ -27,24 +27,30 @@ func (u *updateSession) install(c *controller) (string, error) {
 		return "", errors.New("请先下载并校验更新包")
 	}
 	if c.cfg.MacBundle != "" && !c.cfg.PortableInstall {
+		u.setProgress("install", "preparing", "正在复核并替换新版应用", 0, 0)
 		dir, err := prepareMacBundleUpdate(c.cfg.MacBundle, u.archive, u.offer)
 		if err != nil {
+			u.setProgress("install", "error", "安装更新失败", 0, 0)
 			return "", err
 		}
 		u.destination = dir
 		u.clearDownload()
+		u.setProgress("install", "ready", "升级包已准备好", 1, 1)
 		return dir, nil
 	}
 	root := filepath.Clean(c.cfg.AppRoot)
 	if !filepath.IsAbs(root) || filepath.Dir(root) == root || filepath.Clean(c.cfg.DatabasePath) != filepath.Join(root, "data", "bambu_deck.sqlite3") || os.Getenv("BAMBU_DECK_APP_ROOT") != "" || os.Getenv("DATABASE_PATH") != "" || os.Getenv("BAMBU_DECK_LOG_PATH") != "" {
 		return "", errors.New("非标准安装或自定义数据路径，请使用手动升级")
 	}
+	u.setProgress("install", "preparing", "正在复核、解压并复制本机数据", 0, 0)
 	dir, err := prepareInstallation(root, u.archive, u.offer)
 	if err != nil {
+		u.setProgress("install", "error", "安装更新失败", 0, 0)
 		return "", err
 	}
 	u.destination = dir
 	u.clearDownload()
+	u.setProgress("install", "ready", "升级包已准备好", 1, 1)
 	return dir, nil
 }
 
